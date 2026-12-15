@@ -1,0 +1,57 @@
+{{if eq .include_job "no"}}{{skip "{{.job_name}}.py"}}{{end -}}
+{{if eq .task_type "notebook" -}}
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # {{.job_name}}
+# MAGIC Run by the `{{.job_name}}` job (`resources/{{.job_name}}.job.yml`), or by hand while you write it.
+# MAGIC `Settings(spark)` picks dev or prod by itself (`_DEV_CONFIG` / `_PROD_CONFIG` in
+# MAGIC `src/{{.package_name}}/common/settings.py`), so there is nothing to pass.
+
+# COMMAND ----------
+
+import os
+import sys
+
+sys.path.insert(0, os.getcwd())  # this notebook's folder (src/) holds the {{.package_name}} package
+
+from {{.package_name}}.common import DBRXLogger, Settings  # noqa: E402
+
+# COMMAND ----------
+
+settings = Settings(spark)
+logger = DBRXLogger().get_logger()
+logger.info(f"{settings.ENV}: catalog {settings.CATALOG_NAME}, secret scope {settings.SCOPE}")
+
+# COMMAND ----------
+
+# ---- your logic here ----
+# Example: daily trip counts from the samples catalog.
+trips = spark.read.table("samples.nyctaxi.trips")
+daily = trips.groupBy(trips.tpep_pickup_datetime.cast("date").alias("pickup_date")).count()
+logger.info(f"{daily.count()} days of trips")
+{{- else -}}
+"""{{.job_name}}: run by the {{.job_name}} job (resources/{{.job_name}}.job.yml).
+
+Settings(spark) picks dev or prod by itself (_DEV_CONFIG / _PROD_CONFIG in common/settings.py).
+"""
+
+from {{.package_name}}.common import DBRXLogger, Settings
+from {{.package_name}}.common.runtime import get_spark
+
+
+def main() -> None:
+    spark = get_spark()
+    settings = Settings(spark)
+    logger = DBRXLogger().get_logger()
+    logger.info(f"{settings.ENV}: catalog {settings.CATALOG_NAME}, secret scope {settings.SCOPE}")
+
+    # ---- your logic here ----
+    # Example: daily trip counts from the samples catalog.
+    trips = spark.read.table("samples.nyctaxi.trips")
+    daily = trips.groupBy(trips.tpep_pickup_datetime.cast("date").alias("pickup_date")).count()
+    logger.info(f"{daily.count()} days of trips")
+
+
+if __name__ == "__main__":
+    main()
+{{- end}}

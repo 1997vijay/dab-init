@@ -1,0 +1,89 @@
+{
+  "welcome_message": "Adding common/ (logger, runtime, settings).",
+  "properties": {
+    "package_name": {
+      "type": "string",
+      "description": "Python package the common folder goes into (src/<package>)",
+      "order": 1,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "pattern_match_failure_message": "Use lowercase letters, digits and underscores, starting with a letter."
+    },
+    "config_name": {
+      "type": "string",
+      "default": "{{.package_name}}",
+      "description": "Name shown in the settings' environment names",
+      "order": 2,
+      "skip_prompt_if": {}
+    },
+    "dev_host": {
+      "type": "string",
+      "default": "<dev-workspace-host>",
+      "description": "Workspace URL of dev",
+      "order": 3,
+      "skip_prompt_if": {}
+    },
+    "prod_host": {
+      "type": "string",
+      "default": "<prod-workspace-host>",
+      "description": "Workspace URL of prod",
+      "order": 4,
+      "skip_prompt_if": {}
+    },
+    "dev_catalog": {
+      "type": "string",
+      "default": "<dev-catalog>",
+      "description": "Catalog of dev",
+      "order": 5,
+      "skip_prompt_if": {}
+    },
+    "prod_catalog": {
+      "type": "string",
+      "default": "<prod-catalog>",
+      "description": "Catalog of prod",
+      "order": 6,
+      "skip_prompt_if": {}
+    },
+    "dev_scope": {
+      "type": "string",
+      "default": "<dev-secret-scope>",
+      "description": "Secret scope of dev",
+      "order": 9,
+      "skip_prompt_if": {}
+    },
+    "prod_scope": {
+      "type": "string",
+      "default": "<prod-secret-scope>",
+      "description": "Secret scope of prod",
+      "order": 10,
+      "skip_prompt_if": {}
+    },
+    "include_staging": {
+      "type": "string",
+      "default": "no",
+      "description": "Whether settings.py has _STAGING_CONFIG",
+      "order": 11,
+      "skip_prompt_if": {}
+    },
+    "staging_host": {
+      "type": "string",
+      "default": "<staging-workspace-host>",
+      "description": "Staging workspace URL",
+      "order": 12,
+      "skip_prompt_if": {}
+    },
+    "staging_catalog": {
+      "type": "string",
+      "default": "<staging-catalog>",
+      "description": "Staging catalog",
+      "order": 13,
+      "skip_prompt_if": {}
+    },
+    "staging_scope": {
+      "type": "string",
+      "default": "<staging-secret-scope>",
+      "description": "Secret scope of staging",
+      "order": 14,
+      "skip_prompt_if": {}
+    }
+  }
+}

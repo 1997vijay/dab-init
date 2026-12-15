@@ -1,0 +1,33 @@
+# Notes for coding agents working on {{.project_name}}
+
+This is a Databricks bundle project (`databricks.yml`). Keep its conventions:
+
+- **Targets.** `dev` (development mode, the default: whoever deploys gets their own copy, GitHub Actions too on
+  merges to `{{.dev_branch}}`){{if eq .include_staging "yes"}}, `staging` (set up like prod; deployed by GitHub Actions on merges to the
+  `staging` branch, `.github/workflows/deploy-staging.yml`){{end}} and `prod` (production mode). Each deploy goes into the deployer's own folder
+  (`root_path`: `/Workspace/Users/${workspace.current_user.userName}/${bundle.name}/${bundle.target}`) and its jobs and pipelines run as the deployer.
+  Never deploy prod from a laptop: prod deploys run in GitHub Actions (`.github/workflows/deploy-prod.yml`),
+  signed in as the deploy service principal{{if eq .ci_auth "oidc"}} with OIDC{{else}} with its OAuth secret (`DATABRICKS_CLIENT_SECRET`, a GitHub environment secret){{end}}.
+- **Prod rules.** Prod is deployed only by the prod deploy service principal, so it lives in that service
+  principal's folder and runs as it; never set `root_path` to `/Workspace/Shared` or a person's folder.
+  Prod permissions go to service principals and groups, not people.
+- **Settings.** Code gets the catalog and secret scope from `Settings(spark)` (`{{.package_name}}.common`):
+  `_DEV_CONFIG` / `_PROD_CONFIG` in `src/{{.package_name}}/common/settings.py`, picked by the workspace URL
+  (`_WORKSPACE_MAP`). Jobs pass no parameters and notebooks define no widgets for them. Keep the dicts in step with `databricks.yml`. Do not hard-code catalogs, schemas, hosts or secret values elsewhere.
+  Refer to the schema as `${resources.schemas.{{.project_name}}.name}` in resources: development mode renames it.
+- **Shared code.** `src/{{.package_name}}/common/` is imported from `src/` (no wheel). Notebooks in `src/` add
+  their folder to `sys.path`; Python-file tasks run from `src/`.
+- **Checks before handing over.**
+{{- if eq .package_manager "uv"}} `uv run ruff check .`, `uv run pytest`,{{else}} `ruff check .`, `pytest`,{{end}}
+  `databricks bundle validate -t dev`.
+- **Secrets** come from the environment's secret scope (`settings.SCOPE`, with `dbutils.secrets.get`); never print or
+  commit them.
+
+Commands:
+
+```
+databricks bundle validate -t dev
+databricks bundle deploy -t dev
+databricks bundle run -t dev <job or pipeline key>
+{{if eq .package_manager "uv"}}uv run pytest{{else}}pytest{{end}}
+```

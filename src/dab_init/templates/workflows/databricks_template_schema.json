@@ -1,0 +1,105 @@
+{
+  "welcome_message": "Adding GitHub Actions workflows (dev branch -> dev workspace, main -> prod workspace).",
+  "properties": {
+    "project_name": {
+      "type": "string",
+      "description": "Project (bundle) name",
+      "order": 1,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "pattern_match_failure_message": "Use lowercase letters, digits and underscores, starting with a letter."
+    },
+    "dev_branch": {
+      "type": "string",
+      "default": "develop",
+      "description": "Branch whose merges deploy the dev workspace (main deploys prod)",
+      "order": 2,
+      "pattern": "^[A-Za-z0-9._/-]+$",
+      "pattern_match_failure_message": "A git branch name, for example develop."
+    },
+    "pr_checks": {
+      "type": "string",
+      "default": "no",
+      "enum": ["yes", "no"],
+      "description": "Run lint, tests and a dev plan on pull requests?",
+      "order": 3
+    },
+    "ci_auth": {
+      "type": "string",
+      "default": "secret",
+      "enum": ["secret", "oidc"],
+      "description": "How GitHub Actions signs in to Databricks: secret (an OAuth secret of the deploy service principal, stored in GitHub) or oidc (a federation policy; needs a Databricks account admin)",
+      "order": 4
+    },
+    "package_manager": {
+      "type": "string",
+      "default": "uv",
+      "enum": ["uv", "pip"],
+      "description": "Package manager (uv, pip)",
+      "order": 5
+    },
+    "dev_host": {
+      "type": "string",
+      "description": "Dev workspace URL",
+      "order": 6,
+      "pattern": "^https://[^/]+/?$",
+      "pattern_match_failure_message": "A workspace URL such as https://adb-123.4.azuredatabricks.net"
+    },
+    "prod_host": {
+      "type": "string",
+      "description": "Prod workspace URL",
+      "order": 7,
+      "pattern": "^https://[^/]+/?$",
+      "pattern_match_failure_message": "A workspace URL such as https://adb-123.4.azuredatabricks.net"
+    },
+    "dev_catalog": {
+      "type": "string",
+      "default": "dev",
+      "description": "Dev catalog",
+      "order": 8
+    },
+    "prod_catalog": {
+      "type": "string",
+      "default": "prod",
+      "description": "Prod catalog",
+      "order": 9
+    },
+    "working_directory": {
+      "type": "string",
+      "default": ".",
+      "description": "Folder with databricks.yml, relative to the repository root",
+      "order": 10,
+      "skip_prompt_if": {}
+    },
+    "workflow_suffix": {
+      "type": "string",
+      "default": "",
+      "description": "Workflow file suffix (-<bundle> when the bundle is in a subfolder)",
+      "order": 11,
+      "pattern": "^(-[A-Za-z0-9_.-]+)?$",
+      "pattern_match_failure_message": "Empty, or a dash followed by the bundle name.",
+      "skip_prompt_if": {}
+    },
+    "include_staging": {
+      "type": "string",
+      "default": "no",
+      "enum": ["yes", "no"],
+      "description": "Deploy a staging workspace from the staging branch?",
+      "order": 12,
+      "skip_prompt_if": {}
+    },
+    "staging_host": {
+      "type": "string",
+      "default": "{{.prod_host}}",
+      "description": "Staging workspace URL",
+      "order": 13,
+      "skip_prompt_if": {}
+    },
+    "staging_catalog": {
+      "type": "string",
+      "default": "staging",
+      "description": "Staging catalog",
+      "order": 14,
+      "skip_prompt_if": {}
+    }
+  }
+}

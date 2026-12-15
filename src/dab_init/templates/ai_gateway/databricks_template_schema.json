@@ -1,0 +1,137 @@
+{
+  "welcome_message": "Adding Unity AI Gateway provider and model services.",
+  "properties": {
+    "bundle_name": {
+      "type": "string",
+      "description": "Bundle name (prefixes the provider service names)",
+      "order": 1,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "pattern_match_failure_message": "See the dab-init prompt for the allowed form."
+    },
+    "providers": {
+      "type": "string",
+      "description": "AI providers",
+      "order": 2,
+      "default": "both",
+      "enum": [
+        "both",
+        "openai",
+        "anthropic"
+      ]
+    },
+    "primary": {
+      "type": "string",
+      "description": "Primary provider when both are chosen",
+      "order": 3,
+      "default": "anthropic",
+      "enum": [
+        "anthropic",
+        "openai"
+      ]
+    },
+    "anthropic_model": {
+      "type": "string",
+      "description": "Anthropic chat model",
+      "order": 4,
+      "default": "claude-sonnet-5-5",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+      "pattern_match_failure_message": "See the dab-init prompt for the allowed form."
+    },
+    "openai_model": {
+      "type": "string",
+      "description": "OpenAI chat model",
+      "order": 5,
+      "default": "gpt-6.2-astra",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+      "pattern_match_failure_message": "See the dab-init prompt for the allowed form."
+    },
+    "anthropic_secret": {
+      "type": "string",
+      "description": "Unity Catalog secret with the Anthropic API key",
+      "order": 6,
+      "default": "anthropic_api_key",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "pattern_match_failure_message": "See the dab-init prompt for the allowed form."
+    },
+    "openai_secret": {
+      "type": "string",
+      "description": "Unity Catalog secret with the OpenAI API key",
+      "order": 7,
+      "default": "openai_api_key",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "pattern_match_failure_message": "See the dab-init prompt for the allowed form."
+    },
+    "ai_schema": {
+      "type": "string",
+      "description": "Existing schema for the services, secrets and payload table",
+      "order": 8,
+      "default": "ai",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "pattern_match_failure_message": "See the dab-init prompt for the allowed form."
+    },
+    "chat_service": {
+      "type": "string",
+      "description": "Chat model service name",
+      "order": 9,
+      "default": "chat",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "pattern_match_failure_message": "See the dab-init prompt for the allowed form."
+    },
+    "chat_limit": {
+      "type": "string",
+      "description": "Chat requests per user per minute",
+      "order": 10,
+      "default": "60",
+      "pattern": "^[1-9][0-9]{0,5}$",
+      "pattern_match_failure_message": "See the dab-init prompt for the allowed form."
+    },
+    "embedding": {
+      "type": "string",
+      "description": "Add an embedding service (OpenAI)?",
+      "order": 11,
+      "default": "yes",
+      "enum": [
+        "yes",
+        "no"
+      ]
+    },
+    "embedding_model": {
+      "type": "string",
+      "description": "OpenAI embedding model",
+      "order": 12,
+      "default": "text-embedding-3-small",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+      "pattern_match_failure_message": "See the dab-init prompt for the allowed form."
+    },
+    "embedding_service": {
+      "type": "string",
+      "description": "Embedding model service name",
+      "order": 13,
+      "default": "embedding",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "pattern_match_failure_message": "See the dab-init prompt for the allowed form."
+    },
+    "embedding_limit": {
+      "type": "string",
+      "description": "Embedding requests per user per minute",
+      "order": 14,
+      "default": "600",
+      "pattern": "^[1-9][0-9]{0,5}$",
+      "pattern_match_failure_message": "See the dab-init prompt for the allowed form."
+    },
+    "readers_group": {
+      "type": "string",
+      "description": "Group allowed to call the services (escaped for a double-quoted YAML string)",
+      "order": 15,
+      "default": "analysts"
+    },
+    "dev_target": {
+      "type": "string",
+      "description": "The target with mode: development, where each developer gets their own services (empty: none)",
+      "order": 16,
+      "default": "dev",
+      "pattern": "^[A-Za-z0-9_-]*$",
+      "pattern_match_failure_message": "A target name: letters, digits, underscores and hyphens."
+    }
+  }
+}

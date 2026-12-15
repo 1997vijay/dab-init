@@ -1,0 +1,27 @@
+[project]
+name = "dab-init"
+dynamic = ["version"]
+description = "Start a Databricks bundle project with CI/CD and common code ready, or add those pieces to an existing project."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []                      # standard library only at runtime
+
+[project.scripts]
+dab-init = "dab_init.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "pyyaml", "jsonschema"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/dab_init/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dab_init"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

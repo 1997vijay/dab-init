@@ -1,0 +1,42 @@
+{
+  "welcome_message": "Adding a Genie agent.",
+  "properties": {
+    "genie_name": {
+      "type": "string",
+      "description": "Genie agent name (bundle key)",
+      "order": 1,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "pattern_match_failure_message": "Use lowercase letters, digits and underscores, starting with a letter."
+    },
+    "title": {
+      "type": "string",
+      "description": "Title shown in the Databricks UI (escaped for a double-quoted YAML string)",
+      "order": 2
+    },
+    "description": {
+      "type": "string",
+      "description": "One-line description (escaped for a double-quoted YAML string)",
+      "order": 3
+    },
+    "schema_ref": {
+      "type": "string",
+      "default": "${var.schema}",
+      "description": "Reference the table names use for the project schema",
+      "order": 4,
+      "skip_prompt_if": {}
+    },
+    "tables_flow": {
+      "type": "string",
+      "default": "[]",
+      "description": "The tables as a JSON array of {\"identifier\": ...}, sorted",
+      "order": 5,
+      "skip_prompt_if": {}
+    },
+    "readers_group": {
+      "type": "string",
+      "default": "analysts",
+      "description": "Group that can run the space in prod (escaped for a double-quoted YAML string)",
+      "order": 6
+    }
+  }
+}

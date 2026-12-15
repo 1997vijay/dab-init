@@ -1,0 +1,235 @@
+# CI/CD setup for {{.project_name}}: GitHub Actions → Databricks (dev → {{if eq .include_staging "yes"}}staging → {{end}}prod)
+
+{{if eq .ci_auth "oidc" -}}
+One-time setup so the workflows in `.github/workflows/` can deploy the bundle **without any stored
+Databricks token**. GitHub issues a short-lived OIDC token per job; Databricks exchanges it for a
+workspace token because a *federation policy* on a service principal trusts that exact repo + environment.
+
+Replace `OWNER/REPO` and the IDs below. An account admin does steps 1–3, a repo admin step 4.
+{{- else -}}
+One-time setup so the workflows in `.github/workflows/` can deploy the bundle. Each GitHub environment holds an
+OAuth secret of its deploy service principal, and the workflows sign in as that service principal with it.
+No personal Databricks token is stored in GitHub.
+
+Replace `OWNER/REPO` and the IDs below. A workspace admin does steps 1–3, a repo admin step 4.
+{{- end}}
+
+## Release strategy
+
+| Question | Answer | Where it is set |
+|---|---|---|
+| Merge to which branch deploys the dev workspace (`{{.dev_host}}`) | `{{.dev_branch}}` | `.github/workflows/deploy-dev{{.workflow_suffix}}.yml` |
+{{- if eq .include_staging "yes"}}
+| Merge to which branch deploys the staging workspace (`{{.staging_host}}`) | `staging` | `.github/workflows/deploy-staging{{.workflow_suffix}}.yml` |
+{{- end}}
+| Merge to which branch deploys the prod workspace (`{{.prod_host}}`) | `main` | `.github/workflows/deploy-prod{{.workflow_suffix}}.yml` |
+| Checks on pull requests | {{if eq .pr_checks "yes"}}lint + tests + dev plan{{else}}none{{end}} | `.github/workflows/pr-checks{{.workflow_suffix}}.yml`{{if eq .pr_checks "no"}} (absent = none; run `dab-init add workflows` again and answer yes to add it){{end}} |
+| Approval before {{if eq .include_staging "yes"}}staging and {{end}}prod | required reviewers: `<names>` / none | {{if eq .include_staging "yes"}}`staging` and {{end}}`prod` environment{{if eq .include_staging "yes"}}s{{end}} (step 4) |
+| Target the dev deploy uses | `dev` (development mode: `[dev <sp-name>]` names, schema `dev_<sp-name>_...`) | `-t` in `deploy-dev{{.workflow_suffix}}.yml` |
+| Where each deploy goes | the deployer's own folder, `/Workspace/Users/<user name>/{{.project_name}}/<target>`; jobs and pipelines run as the deployer | `root_path` in `databricks.yml` |
+| Smoke run after the dev deploy | none | `SMOKE_JOB` in `deploy-dev{{.workflow_suffix}}.yml` (a job resource key) |
+| Sign-in from GitHub | {{if eq .ci_auth "oidc"}}OIDC (federation policies, step 3){{else}}OAuth secret of each deploy SP (step 3){{end}} | env block of every Databricks job; `dab-init add workflows --force` changes it |
+| Bundle folder (from the repository root) | `{{.working_directory}}` | `defaults.run.working-directory` |
+| Package manager | {{.package_manager}} | {{if eq .package_manager "uv"}}`pyproject.toml`, `uv.lock`{{else}}`pyproject.toml`, `requirements-dev.txt`{{end}} |
+
+## 1. Service principals
+
+| Service principal | Workspace | Used by | Needs |
+|---|---|---|---|
+| `sp-{{.project_name}}-deploy-dev` | dev | `deploy-dev`{{if eq .pr_checks "yes"}}, `pr-checks`{{end}} | deploys the bundle into its own folder in dev; the dev jobs run as it |
+{{- if eq .include_staging "yes"}}
+| `sp-{{.project_name}}-deploy-staging` | staging | `deploy-staging` | deploys the bundle into its own folder in staging; staging jobs and pipelines run as it; gets `CAN_MANAGE` as `${workspace.current_user.userName}` in `databricks.yml` |
+{{- end}}
+| `sp-{{.project_name}}-deploy-prod` | prod | `deploy-prod` | deploys the bundle into its own folder in prod; prod jobs and pipelines run as it; gets `CAN_MANAGE` as `${workspace.current_user.userName}` in `databricks.yml` |
+
+{{if eq .ci_auth "oidc" -}}
+Create them in the account console (User management → Service principals) and add each to its workspace.
+Note two IDs per principal: the **application ID** (a UUID: goes into the GitHub variables)
+and the **numeric ID** (used for the federation policy in step 3).
+{{- else -}}
+Create them in each workspace (Settings → Identity and access → Service principals → Add service principal), or
+in the account console and add each to its workspace. Note each one's **application ID** (a UUID): it goes into
+the GitHub variables.
+{{- end}}
+
+## 2. Permissions
+
+Unity Catalog (run in a SQL editor as a catalog owner; use the application IDs in backticks):
+
+```sql
+-- dev: the deploy SP creates schemas/volumes and runs the jobs it deploys
+GRANT USE_CATALOG, CREATE_SCHEMA ON CATALOG {{.dev_catalog}} TO `<dev-deploy-sp-application-id>`;
+
+{{if eq .include_staging "yes"}}-- staging: the same for the staging deploy SP
+GRANT USE_CATALOG, CREATE_SCHEMA ON CATALOG {{.staging_catalog}} TO `<staging-deploy-sp-application-id>`;
+
+{{end}}-- prod: the same for the prod deploy SP; prod jobs and pipelines run as it too
+GRANT USE_CATALOG, CREATE_SCHEMA ON CATALOG {{.prod_catalog}} TO `<prod-deploy-sp-application-id>`;
+```
+
+Each deploy SP owns the schemas it creates, so its jobs can read and write them. Grant it `SELECT` on any source
+tables outside them.
+
+Workspace (prod, `{{.prod_host}}`):
+- If jobs use serverless compute, make sure serverless is enabled for the workspace; for classic clusters give
+  the deploy SP `CAN_USE` on the cluster policy.
+- **Folders**: nothing to create. Every deploy goes into the deployer's own folder (`root_path` in
+  `databricks.yml`: `/Workspace/Users/${workspace.current_user.userName}/${bundle.name}/${bundle.target}`). For a deploy SP that is `/Workspace/Users/<application-id>/...`, which only that
+  SP and workspace admins can change.
+- Secret scopes: `{{.project_name}}-dev`{{if eq .include_staging "yes"}}, `{{.project_name}}-staging`{{end}} and `{{.project_name}}-prod` (the `secret_scope` variable). Each deploy
+  SP needs `READ` on its workspace's scope: the jobs run as it.
+
+{{if eq .ci_auth "oidc" -}}
+## 3. Federation policies (one per service principal and GitHub environment)
+
+Find the repository's numeric owner and repo IDs:
+
+```bash
+gh api repos/OWNER/REPO --jq '.owner.id,.id'
+```
+
+Check which subject format your repo's OIDC tokens use:
+
+```bash
+gh api repos/OWNER/REPO/actions/oidc/customization/sub
+```
+
+- Repositories created after 2026-07-15 (and repos that opted in) put immutable IDs in the subject:
+  `repo:OWNER@<owner-id>/REPO@<repo-id>:environment:prod`
+- Older repositories without customization use: `repo:OWNER/REPO:environment:prod`
+
+The ID form keeps working after a repo is renamed or transferred and cannot be claimed by a new repo that
+reuses the name; prefer it.
+
+Create the policies with the account-level CLI. Sign in to your cloud's account console first:
+`databricks auth login --host <account-console-url> --account-id <account-id>` (Azure
+`https://accounts.azuredatabricks.net`, AWS `https://accounts.cloud.databricks.com`, GCP
+`https://accounts.gcp.databricks.com`).
+
+```bash
+# dev deploy SP trusts environment "dev"
+databricks account service-principal-federation-policy create <dev-deploy-sp-numeric-id> --json '{
+  "oidc_policy": {
+    "issuer": "https://token.actions.githubusercontent.com",
+    "audiences": ["<databricks-account-id>"],
+    "subject": "repo:OWNER@<owner-id>/REPO@<repo-id>:environment:dev"
+  }
+}'
+
+{{if eq .include_staging "yes"}}# staging deploy SP trusts environment "staging" only
+databricks account service-principal-federation-policy create <staging-deploy-sp-numeric-id> --json '{
+  "oidc_policy": {
+    "issuer": "https://token.actions.githubusercontent.com",
+    "audiences": ["<databricks-account-id>"],
+    "subject": "repo:OWNER@<owner-id>/REPO@<repo-id>:environment:staging"
+  }
+}'
+
+{{end}}# prod deploy SP trusts environment "prod" only
+databricks account service-principal-federation-policy create <prod-deploy-sp-numeric-id> --json '{
+  "oidc_policy": {
+    "issuer": "https://token.actions.githubusercontent.com",
+    "audiences": ["<databricks-account-id>"],
+    "subject": "repo:OWNER@<owner-id>/REPO@<repo-id>:environment:prod"
+  }
+}'
+```
+
+{{- else -}}
+## 3. OAuth secrets (one per deploy service principal)
+
+A workspace admin generates an OAuth secret for each deploy service principal: workspace Settings → Identity and
+access → Service principals → the deploy SP → Secrets → Generate secret. Copy it straight away (it is shown
+once) and store it in GitHub in step 4.
+
+Secrets expire (after 2 years at most; choose a shorter lifetime if your security policy asks for one). Note the
+expiry date, and before it generate a new secret and replace the GitHub secret.
+{{- end}}
+
+## 4. GitHub environments and variables
+
+| Environment | Protection | Variables |
+|---|---|---|
+| `dev` | {{if eq .pr_checks "yes"}}none (pull-request checks sign in to dev){{else}}deployment branches: `{{.dev_branch}}` only{{end}} | `DATABRICKS_HOST` = `{{.dev_host}}`, `DATABRICKS_CLIENT_ID` = dev deploy SP application ID |
+{{- if eq .include_staging "yes"}}
+| `staging` | required reviewers (if the team wants approval); deployment branches: `staging` only | `DATABRICKS_HOST` = `{{.staging_host}}`, `DATABRICKS_CLIENT_ID` = staging deploy SP application ID |
+{{- end}}
+| `prod` | required reviewers (if the team wants approval); deployment branches: `main` only; optional wait timer | `DATABRICKS_HOST` = `{{.prod_host}}`, `DATABRICKS_CLIENT_ID` = prod deploy SP application ID |
+
+With the GitHub CLI:
+
+```bash
+gh api -X PUT repos/OWNER/REPO/environments/dev
+{{if eq .include_staging "yes"}}gh api -X PUT repos/OWNER/REPO/environments/staging # then add reviewers + branch rule in Settings → Environments
+{{end}}gh api -X PUT repos/OWNER/REPO/environments/prod    # then add reviewers + branch rule in Settings → Environments
+gh variable set DATABRICKS_HOST      --env dev  --body "{{.dev_host}}"
+gh variable set DATABRICKS_CLIENT_ID --env dev  --body "<dev-deploy-sp-application-id>"
+{{if eq .include_staging "yes"}}gh variable set DATABRICKS_HOST      --env staging --body "{{.staging_host}}"
+gh variable set DATABRICKS_CLIENT_ID --env staging --body "<staging-deploy-sp-application-id>"
+{{end}}gh variable set DATABRICKS_HOST      --env prod --body "{{.prod_host}}"
+gh variable set DATABRICKS_CLIENT_ID --env prod --body "<prod-deploy-sp-application-id>"
+{{- if ne .ci_auth "oidc"}}
+gh secret set DATABRICKS_CLIENT_SECRET --env dev    # paste the dev deploy SP's OAuth secret when prompted
+{{if eq .include_staging "yes"}}gh secret set DATABRICKS_CLIENT_SECRET --env staging  # paste the staging deploy SP's OAuth secret
+{{end}}gh secret set DATABRICKS_CLIENT_SECRET --env prod   # paste the prod deploy SP's OAuth secret
+{{- end}}
+```
+
+{{if eq .ci_auth "oidc" -}}
+These are variables, not secrets: a host and an application ID grant nothing without a matching OIDC token.
+{{- else -}}
+The host and the application ID are variables; only `DATABRICKS_CLIENT_SECRET` is a secret. Store it on the
+**environment**, never as a repository secret: then only jobs that use that environment, from the branches it
+allows, can read it.
+{{- end}}
+
+Branch protection on `main`{{if eq .include_staging "yes"}}, `staging`{{end}} and `{{.dev_branch}}`: require pull requests and block force pushes.
+{{- if eq .pr_checks "yes"}} Require the checks (*Lint and tests*, *Validate and plan (dev)*) only if the team
+wants them to block merges.{{end}}
+
+{{if eq .ci_auth "oidc" -}}
+### No account admin yet
+
+Federation policies are account-level. Until someone can create them, run `dab-init add workflows --force` and
+answer `secret` to the sign-in question: the workflows then sign in with an OAuth secret of each deploy service
+principal, and this file explains how to set that up.
+{{- else -}}
+### Moving to OIDC later
+
+A stored secret can leak (a log, a changed workflow) and it expires. Once a Databricks account admin can create
+federation policies, GitHub's short-lived OIDC tokens need no stored secret: run `dab-init add workflows --force`,
+answer `oidc` to the sign-in question, and follow the new step 3 of this file. Then delete the
+`DATABRICKS_CLIENT_SECRET` environment secrets and the OAuth secrets of the deploy service principals.
+{{- end}}
+
+## 5. First run
+
+1. Merge (or push) to `{{.dev_branch}}`: *Deploy dev* deploys the dev workspace and runs the smoke job, if set.
+{{- if eq .include_staging "yes"}}
+2. Merge `{{.dev_branch}}` into `staging`: *Deploy staging* saves a plan, shows it in the run summary and waits for a
+   reviewer (if the `staging` environment has reviewers), then deploys exactly that plan.
+3. Merge `staging` into `main`: *Deploy prod* does the same in prod.
+{{- else}}
+2. Merge `{{.dev_branch}}` into `main`: *Deploy prod* saves a plan, shows it in the run summary and waits for a
+   reviewer (if the `prod` environment has reviewers), then deploys exactly that plan.
+{{- end}}
+
+Dev deployments made by CI use development mode, so they appear as `[dev <sp-name>] ...` with schedules paused,
+in the dev deploy SP's folder, with the schema `dev_<sp-name>_{{.project_name}}`. Your own copy is
+`databricks bundle deploy -t dev`: `[dev <you>]` names, in your folder.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+{{- if eq .ci_auth "oidc"}}
+| `failed to get OIDC token` / `ACTIONS_ID_TOKEN_REQUEST_URL` missing | Job lacks `permissions: id-token: write`, or the PR comes from a fork (forks never get OIDC tokens). |
+| `invalid subject` / 401 on token exchange | Federation policy subject ≠ token subject. Check the format (step 3), the environment name, and owner/repo IDs. |
+| `audience` mismatch | Use the Databricks **account ID** as the audience. |
+{{- else}}
+| Sign-in fails (401, `invalid_client`) | The secret is wrong or expired, or `DATABRICKS_CLIENT_ID` is not the application ID of the service principal that owns it. Generate a new secret (step 3) and set it again (step 4). |
+| Sign-in fails with an empty client secret | `DATABRICKS_CLIENT_SECRET` is missing from the environment the job uses (a repository secret, or set on the other environment). Set it on that environment (step 4). |
+{{- end}}
+| `PERMISSION_DENIED: CREATE_SCHEMA` | Missing catalog grant for the deploy SP (step 2). |
+| Prod deploy stops with "requires confirmation" | The plan deletes or recreates something. Read the plan; if intended, run *Deploy prod* manually with `auto_approve`. |
+| `lifecycle.prevent_destroy` error | A protected schema/volume would be destroyed. Rename it back; data protection is working. |

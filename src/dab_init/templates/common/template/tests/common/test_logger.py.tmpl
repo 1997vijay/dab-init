@@ -1,0 +1,35 @@
+"""DBRXLogger: one format everywhere, colour only in notebooks, readable on dark themes."""
+
+import logging
+
+from {{.package_name}}.common import DBRXLogger
+
+
+def _record(level=logging.INFO, msg="hello"):
+    return logging.LogRecord("x", level, __file__, 1, msg, None, None, func="f")
+
+
+def test_plain_text_outside_notebooks():
+    text = DBRXLogger(color=False).format(_record())
+    assert "\033[" not in text
+    assert "| INFO |" in text and text.endswith("| hello")
+
+
+def test_colour_is_off_by_default_outside_a_notebook():
+    assert DBRXLogger().color is False
+
+
+def test_building_it_twice_keeps_one_handler():
+    DBRXLogger("INFO", color=False)
+    log = DBRXLogger("DEBUG", color=False).get_logger()
+    assert len(log.handlers) == 1 and log.level == logging.DEBUG
+
+
+def test_colour_keeps_the_message_readable():
+    text = DBRXLogger(color=True).format(_record())
+    assert "\033[" in text and "hello" in text
+    assert "\033[30m" not in text  # black text disappears on a dark notebook theme
+
+
+def test_logger_is_named_after_the_package():
+    assert DBRXLogger(color=False).get_logger().name == "{{.package_name}}"

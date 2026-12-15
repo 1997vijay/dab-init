@@ -1,0 +1,240 @@
+{
+  "welcome_message": "Welcome to dab-init: a Databricks bundle project with CI/CD workflows, common code and tests.",
+  "properties": {
+    "project_name": {
+      "type": "string",
+      "default": "my_project",
+      "description": "Unique name for this project",
+      "order": 1,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "pattern_match_failure_message": "Use lowercase letters, digits and underscores, starting with a letter."
+    },
+    "include_job": {
+      "type": "string",
+      "default": "yes",
+      "enum": [
+        "yes",
+        "no"
+      ],
+      "description": "Include a job that runs a notebook?",
+      "order": 2
+    },
+    "include_pipeline": {
+      "type": "string",
+      "default": "no",
+      "enum": [
+        "yes",
+        "no"
+      ],
+      "description": "Include a Lakeflow declarative pipeline?",
+      "order": 3
+    },
+    "serverless": {
+      "type": "string",
+      "default": "yes",
+      "enum": [
+        "yes",
+        "no"
+      ],
+      "description": "Use serverless compute?",
+      "order": 4
+    },
+    "package_manager": {
+      "type": "string",
+      "default": "uv",
+      "enum": [
+        "uv",
+        "pip"
+      ],
+      "description": "Package manager (uv, pip)",
+      "order": 5
+    },
+    "dev_host": {
+      "type": "string",
+      "default": "{{workspace_host}}",
+      "description": "Dev workspace URL",
+      "order": 6,
+      "pattern": "^https://[^/]+/?$",
+      "pattern_match_failure_message": "A workspace URL such as https://adb-123.4.azuredatabricks.net"
+    },
+    "prod_host": {
+      "type": "string",
+      "default": "{{.dev_host}}",
+      "description": "Prod workspace URL",
+      "order": 7,
+      "pattern": "^https://[^/]+/?$",
+      "pattern_match_failure_message": "A workspace URL such as https://adb-123.4.azuredatabricks.net"
+    },
+    "dev_catalog": {
+      "type": "string",
+      "default": "dev",
+      "description": "Dev catalog",
+      "order": 8
+    },
+    "prod_catalog": {
+      "type": "string",
+      "default": "prod",
+      "description": "Prod catalog",
+      "order": 9
+    },
+    "include_staging": {
+      "type": "string",
+      "default": "no",
+      "enum": [
+        "yes",
+        "no"
+      ],
+      "description": "Deploy a staging workspace from the staging branch?",
+      "order": 10
+    },
+    "staging_host": {
+      "type": "string",
+      "default": "{{.prod_host}}",
+      "description": "Staging workspace URL",
+      "order": 11,
+      "pattern": "^https://[^/]+/?$",
+      "pattern_match_failure_message": "A workspace URL such as https://adb-123.4.azuredatabricks.net",
+      "skip_prompt_if": {
+        "properties": {
+          "include_staging": {
+            "const": "no"
+          }
+        }
+      }
+    },
+    "staging_catalog": {
+      "type": "string",
+      "default": "staging",
+      "description": "Staging catalog",
+      "order": 12,
+      "skip_prompt_if": {
+        "properties": {
+          "include_staging": {
+            "const": "no"
+          }
+        }
+      }
+    },
+    "dev_branch": {
+      "type": "string",
+      "default": "develop",
+      "description": "Branch whose merges deploy the dev workspace (main deploys prod)",
+      "order": 13,
+      "pattern": "^[A-Za-z0-9._/-]+$",
+      "pattern_match_failure_message": "A git branch name, for example develop."
+    },
+    "pr_checks": {
+      "type": "string",
+      "default": "no",
+      "enum": [
+        "yes",
+        "no"
+      ],
+      "description": "Run lint, tests and a dev plan on pull requests?",
+      "order": 14
+    },
+    "ci_auth": {
+      "type": "string",
+      "default": "secret",
+      "enum": [
+        "secret",
+        "oidc"
+      ],
+      "description": "How GitHub Actions signs in to Databricks: secret (an OAuth secret of the deploy service principal, stored in GitHub) or oidc (a federation policy; needs a Databricks account admin)",
+      "order": 15
+    },
+    "package_name": {
+      "type": "string",
+      "default": "{{.project_name}}",
+      "description": "Python package (src/<package>)",
+      "order": 16,
+      "skip_prompt_if": {}
+    },
+    "job_name": {
+      "type": "string",
+      "default": "{{.project_name}}_job",
+      "description": "Job name",
+      "order": 17,
+      "skip_prompt_if": {}
+    },
+    "task_type": {
+      "type": "string",
+      "default": "notebook",
+      "enum": [
+        "notebook",
+        "python"
+      ],
+      "description": "Task type",
+      "order": 18,
+      "skip_prompt_if": {}
+    },
+    "schedule": {
+      "type": "string",
+      "default": "none",
+      "enum": [
+        "none",
+        "daily"
+      ],
+      "description": "Schedule",
+      "order": 19,
+      "skip_prompt_if": {}
+    },
+    "schedule_hour": {
+      "type": "string",
+      "default": "6",
+      "description": "Hour of the daily run (UTC)",
+      "order": 20,
+      "skip_prompt_if": {}
+    },
+    "node_type_id": {
+      "type": "string",
+      "default": "{{smallest_node_type}}",
+      "description": "Node type for classic compute",
+      "order": 21,
+      "skip_prompt_if": {}
+    },
+    "working_directory": {
+      "type": "string",
+      "default": ".",
+      "description": "Folder with databricks.yml, relative to the repository root",
+      "order": 23,
+      "skip_prompt_if": {}
+    },
+    "workflow_suffix": {
+      "type": "string",
+      "default": "",
+      "description": "Workflow file suffix",
+      "order": 24,
+      "skip_prompt_if": {}
+    },
+    "config_name": {
+      "type": "string",
+      "default": "{{.project_name}}",
+      "description": "Name shown in the settings' environment names",
+      "order": 26,
+      "skip_prompt_if": {}
+    },
+    "dev_scope": {
+      "type": "string",
+      "default": "{{.project_name}}-dev",
+      "description": "Secret scope of dev in common/settings.py",
+      "order": 29,
+      "skip_prompt_if": {}
+    },
+    "prod_scope": {
+      "type": "string",
+      "default": "{{.project_name}}-prod",
+      "description": "Secret scope of prod in common/settings.py",
+      "order": 30,
+      "skip_prompt_if": {}
+    },
+    "staging_scope": {
+      "type": "string",
+      "default": "{{.project_name}}-staging",
+      "description": "Secret scope of staging in common/settings.py",
+      "order": 31,
+      "skip_prompt_if": {}
+    }
+  },
+  "success_message": "\nCreated {{.project_name}}/. dab-init finishes the setup next (git, dependencies, tests, checklist)."
+}

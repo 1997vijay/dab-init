@@ -1,0 +1,29 @@
+{{if eq .include_pipeline "no"}}{{skip "{{.project_name}}_etl.pipeline.yml"}}{{end -}}
+# Lakeflow Spark Declarative Pipeline. Its transformations are the files in src/{{.project_name}}_etl/transformations/.
+resources:
+  pipelines:
+    {{.project_name}}_etl:
+      name: {{.project_name}}_etl
+      catalog: ${var.catalog}
+      schema: ${resources.schemas.{{.project_name}}.name}
+{{- if eq .serverless "yes"}}
+      serverless: true
+{{- else}}
+      clusters:
+        - label: default
+          node_type_id: {{.node_type_id}}
+          autoscale:
+            min_workers: 1
+            max_workers: 2
+            mode: ENHANCED
+{{- end}}
+      root_path: ../src/{{.project_name}}_etl
+      libraries:
+        - glob:
+            include: ../src/{{.project_name}}_etl/transformations/**
+{{- if eq .serverless "yes"}}
+      environment:
+        dependencies:
+          # Installs this project, so transformations can import {{.package_name}} (src/{{.package_name}}).
+          - --editable ${workspace.file_path}
+{{- end}}

@@ -1,0 +1,61 @@
+{{if eq .include_job "no"}}{{skip "{{.job_name}}.job.yml"}}{{end -}}
+# The {{.job_name}} job. It passes nothing: src/{{.job_name}}.py gets the catalog, schema and secret scope from
+# Settings(spark) (_DEV_CONFIG / _PROD_CONFIG in src/{{.package_name}}/common/settings.py).
+resources:
+  jobs:
+    {{.job_name}}:
+      name: {{.job_name}}
+      description: {{.job_name}} (replace with what this job does)
+      tags:
+        team: data-engineering
+      max_concurrent_runs: 1
+      timeout_seconds: 7200
+      queue:
+        enabled: true
+{{- if eq .schedule "daily"}}
+      schedule:
+        quartz_cron_expression: "0 0 {{.schedule_hour}} * * ?"    # {{.schedule_hour}}:00 UTC every day
+        timezone_id: UTC
+        pause_status: UNPAUSED                    # development mode pauses it in dev automatically
+{{- end}}
+      # email_notifications:                       # who hears about failed runs and runs over the hour below
+      #   on_failure: [<your team's alert address>]
+      #   on_duration_warning_threshold_exceeded: [<your team's alert address>]
+      health:
+        rules:
+          - metric: RUN_DURATION_SECONDS
+            op: GREATER_THAN
+            value: 3600
+{{- if eq .serverless "no"}}
+      job_clusters:
+        - job_cluster_key: main
+          new_cluster:
+            spark_version: 16.4.x-scala2.12
+            node_type_id: {{.node_type_id}}
+            autoscale:
+              min_workers: 1
+              max_workers: 2
+            data_security_mode: USER_ISOLATION
+{{- else if eq .task_type "python"}}
+      # Serverless compute. Add the packages this job needs under dependencies, e.g. "requests==2.32.3".
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "5"
+            dependencies: []
+{{- end}}
+      tasks:
+        - task_key: main
+          max_retries: 1
+{{- if eq .serverless "no"}}
+          job_cluster_key: main
+{{- else if eq .task_type "python"}}
+          environment_key: default
+{{- end}}
+{{- if eq .task_type "notebook"}}
+          notebook_task:
+            notebook_path: ../src/{{.job_name}}.py
+{{- else}}
+          spark_python_task:
+            python_file: ../src/{{.job_name}}.py
+{{- end}}

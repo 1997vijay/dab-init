@@ -1,0 +1,3 @@
+{{/* Template directives only: skips folders the answers leave empty. Not part of the output. */ -}}
+{{skip "__preamble"}}
+{{- if eq .include_pipeline "no"}}{{skip "{{.project_name}}/src/{{.project_name}}_etl"}}{{end}}

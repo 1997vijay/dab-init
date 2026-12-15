@@ -1,0 +1,88 @@
+{
+  "welcome_message": "Adding a job.",
+  "properties": {
+    "job_name": {
+      "type": "string",
+      "description": "Job name",
+      "order": 1,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "pattern_match_failure_message": "Use lowercase letters, digits and underscores, starting with a letter."
+    },
+    "package_name": {
+      "type": "string",
+      "description": "Python package with common/ (src/<package>)",
+      "order": 2,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "pattern_match_failure_message": "Use lowercase letters, digits and underscores, starting with a letter."
+    },
+    "task_type": {
+      "type": "string",
+      "default": "notebook",
+      "enum": [
+        "notebook",
+        "python"
+      ],
+      "description": "Task type: a notebook or a Python file",
+      "order": 3
+    },
+    "serverless": {
+      "type": "string",
+      "default": "yes",
+      "enum": [
+        "yes",
+        "no"
+      ],
+      "description": "Use serverless compute?",
+      "order": 4
+    },
+    "schedule": {
+      "type": "string",
+      "default": "none",
+      "enum": [
+        "none",
+        "daily"
+      ],
+      "description": "Schedule",
+      "order": 5
+    },
+    "schedule_hour": {
+      "type": "string",
+      "default": "6",
+      "description": "Hour of the daily run (UTC, 0-23)",
+      "order": 6,
+      "pattern": "^([0-9]|1[0-9]|2[0-3])$",
+      "pattern_match_failure_message": "An hour from 0 to 23.",
+      "skip_prompt_if": {
+        "properties": {
+          "schedule": {
+            "const": "none"
+          }
+        }
+      }
+    },
+    "node_type_id": {
+      "type": "string",
+      "default": "i3.xlarge",
+      "description": "Node type for classic compute",
+      "order": 7,
+      "skip_prompt_if": {
+        "properties": {
+          "serverless": {
+            "const": "yes"
+          }
+        }
+      }
+    },
+    "include_job": {
+      "type": "string",
+      "default": "yes",
+      "enum": [
+        "yes",
+        "no"
+      ],
+      "description": "Include the job",
+      "order": 8,
+      "skip_prompt_if": {}
+    }
+  }
+}

@@ -1,0 +1,14 @@
+# The schema this project writes to: {{.project_name}} in each target's catalog.
+# Development mode renames it to dev_<you>_{{.project_name}}, so jobs and pipelines refer to it as
+# ${resources.schemas.{{.project_name}}.name}: that is always the deployed name, and it creates the schema first.
+resources:
+  schemas:
+    {{.project_name}}:
+      name: {{.project_name}}
+      catalog_name: ${var.catalog}
+      comment: Tables of the {{.project_name}} project.
+      # grants:                                     # the deployer owns the schema; add who else may use it
+      #   - principal: data-engineers
+      #     privileges: [USE_SCHEMA, SELECT]
+      lifecycle:
+        prevent_destroy: ${var.protect_data}

@@ -1,0 +1,11 @@
+.databricks/
+build/
+dist/
+__pycache__/
+*.egg-info
+.venv/
+.pytest_cache/
+.ruff_cache/
+scratch/**
+!scratch/README.md
+.env

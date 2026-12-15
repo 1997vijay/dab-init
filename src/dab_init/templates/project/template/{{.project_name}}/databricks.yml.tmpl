@@ -1,0 +1,70 @@
+# {{.project_name}}: Declarative Automation Bundle (formerly "Databricks Asset Bundles"), created by dab-init.
+# Validate: databricks bundle validate -t dev
+# Preview:  databricks bundle plan -t dev
+# Deploy:   databricks bundle deploy -t dev        (your own copy; GitHub Actions deploys dev and prod as its
+#                                                  service principals: docs/CICD_SETUP.md)
+
+bundle:
+  name: {{.project_name}}
+  uuid: {{bundle_uuid}}
+  engine: direct                       # Terraform engine was removed in CLI 1.20.0
+  databricks_cli_version: ">= 1.20.0"
+
+include:
+  - resources/*.yml
+
+# Only values that differ per target are variables; everything else is written where it is used.
+variables:
+  catalog:
+    description: Unity Catalog catalog for this target.
+  secret_scope:
+    description: Secret scope of this target (SCOPE in common/settings.py).
+  protect_data:
+    description: When true, the schema cannot be destroyed by `bundle destroy`.
+    default: true
+
+targets:
+  dev:
+    mode: development                  # prefixes names with [dev <user>] (schemas: dev_<user>_), pauses schedules
+    default: true
+    workspace:
+      host: {{.dev_host}}
+      root_path: /Workspace/Users/${workspace.current_user.userName}/${bundle.name}/${bundle.target}
+    presets:
+      trigger_pause_status: PAUSED
+    variables:
+      catalog: {{.dev_catalog}}
+      secret_scope: {{.project_name}}-dev
+      protect_data: false
+
+{{if eq .include_staging "yes"}}  # Set up like prod. GitHub Actions deploys it on every push to the staging branch, as the staging deploy
+  # service principal (DATABRICKS_CLIENT_ID of the GitHub staging environment).
+  staging:
+    mode: production
+    workspace:
+      host: {{.staging_host}}
+      root_path: /Workspace/Users/${workspace.current_user.userName}/${bundle.name}/${bundle.target}
+    variables:
+      catalog: {{.staging_catalog}}
+      secret_scope: {{.project_name}}-staging
+    permissions:
+      - group_name: data-engineers       # your team's workspace group
+        level: CAN_VIEW
+      - service_principal_name: ${workspace.current_user.userName}   # the deployer; a person deploying fails
+        level: CAN_MANAGE
+
+{{end}}  # Deployed by whoever runs the deploy, into their own folder; jobs and pipelines run as them. GitHub Actions
+  # deploys as the prod deploy service principal (DATABRICKS_CLIENT_ID of the GitHub prod environment).
+  prod:
+    mode: production
+    workspace:
+      host: {{.prod_host}}
+      root_path: /Workspace/Users/${workspace.current_user.userName}/${bundle.name}/${bundle.target}
+    variables:
+      catalog: {{.prod_catalog}}
+      secret_scope: {{.project_name}}-prod
+    permissions:
+      - group_name: data-engineers       # your team's workspace group
+        level: CAN_VIEW
+      - service_principal_name: ${workspace.current_user.userName}   # the deployer; a person deploying fails
+        level: CAN_MANAGE

@@ -1,0 +1,71 @@
+# Deploy the {{.project_name}} bundle to the DEV workspace on every push (merge) to {{.dev_branch}}.
+# Target dev is in development mode, so this copy is named after the deploy service principal ([dev <sp-name>],
+# schemas dev_<sp-name>_...) and deployed into its own folder. People deploy their own copies with -t dev too.
+# Branch flow: {{.dev_branch}} → dev workspace (this file),{{if eq .include_staging "yes"}} staging → staging workspace
+#   (deploy-staging{{.workflow_suffix}}.yml),{{end}} main → prod workspace (deploy-prod{{.workflow_suffix}}.yml).
+# One-time setup (service principals, GitHub sign-in, GitHub environments): {{if ne .working_directory "."}}{{.working_directory}}/{{end}}docs/CICD_SETUP.md
+#   Dev branch renamed? Change on.push.branches below (and the deployment branch rule of the GitHub
+#   environment "dev", if you set one).
+#   No smoke run wanted? Leave SMOKE_JOB empty: the step is skipped.
+#   "Run workflow" (Actions tab) redeploys the branch you pick: pick {{.dev_branch}}.
+{{if eq .ci_auth "oidc"}}# Signs in with GitHub OIDC (environment "dev"). No Databricks tokens are stored in GitHub.
+{{- else}}# Signs in as the deploy service principal with its OAuth secret: the secret DATABRICKS_CLIENT_SECRET of the
+# GitHub environment "dev". No personal Databricks tokens are stored in GitHub.
+{{- end}}
+# Keep this file in .github/workflows at the repository root.
+
+name: Deploy dev{{if .workflow_suffix}} ({{slice .workflow_suffix 1}}){{end}}
+
+on:
+  push:
+    branches: ["{{.dev_branch}}"]
+{{- if ne .working_directory "."}}
+    paths: ["{{.working_directory}}/**", ".github/workflows/deploy-dev{{.workflow_suffix}}.yml"]
+{{- end}}
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:                                 # one deploy at a time; never kill one half-way
+  group: deploy-dev{{.workflow_suffix}}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: "{{.working_directory}}"    # folder that contains databricks.yml
+
+env:
+  SMOKE_JOB: ""                              # resource key of a fast job to run after the deploy; empty = no smoke run
+
+jobs:
+  deploy-dev:
+    name: Deploy dev
+    runs-on: ubuntu-latest
+    environment: dev
+    permissions:
+{{- if eq .ci_auth "oidc"}}
+      id-token: write                        # lets the job request a GitHub OIDC token
+{{- end}}
+      contents: read
+    env:
+      DATABRICKS_AUTH_TYPE: {{if eq .ci_auth "oidc"}}github-oidc{{else}}oauth-m2m{{end}}
+      DATABRICKS_HOST: ${{"{{"}} vars.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{"{{"}} vars.DATABRICKS_CLIENT_ID }}
+{{- if ne .ci_auth "oidc"}}
+      DATABRICKS_CLIENT_SECRET: ${{"{{"}} secrets.DATABRICKS_CLIENT_SECRET }}
+{{- end}}
+    steps:
+      - uses: actions/checkout@v5
+{{- if eq .package_manager "uv"}}
+      - uses: astral-sh/setup-uv@v10.4.2      # needed only if the bundle builds a wheel with `uv build`; harmless otherwise
+{{- end}}
+      - uses: databricks/setup-cli@v1.23.0
+      - run: databricks bundle validate -t dev
+      - run: databricks bundle deploy -t dev --auto-approve   # dev is disposable; prod is not
+      - name: Smoke run
+        if: env.SMOKE_JOB != ''
+        run: databricks bundle run -t dev "$SMOKE_JOB"
+      - name: Deployment summary
+        if: success()
+        run: databricks bundle summary -t dev | tee -a "$GITHUB_STEP_SUMMARY"

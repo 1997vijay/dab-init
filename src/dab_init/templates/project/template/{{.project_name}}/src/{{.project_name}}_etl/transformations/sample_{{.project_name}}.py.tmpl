@@ -1,0 +1,23 @@
+{{if eq .include_pipeline "no"}}{{skip "sample_{{.project_name}}.py"}}{{end -}}
+"""Sample transformations for the {{.project_name}}_etl pipeline.
+
+Edit these or add files next to this one: every file in this folder is part of the pipeline.
+Tables land in the pipeline's catalog and schema (resources/{{.project_name}}_etl.pipeline.yml).
+"""
+
+from pyspark import pipelines as dp
+from pyspark.sql import functions as F
+
+
+@dp.table(comment="Taxi trips from the samples catalog")
+def sample_trips_{{.project_name}}():
+    return spark.read.table("samples.nyctaxi.trips").withColumn("pickup_date", F.to_date("tpep_pickup_datetime"))
+
+
+@dp.materialized_view(comment="Trips and fares per pickup day")
+def sample_daily_{{.project_name}}():
+    return (
+        spark.read.table("sample_trips_{{.project_name}}")
+        .groupBy("pickup_date")
+        .agg(F.count("*").alias("trips"), F.sum("fare_amount").alias("total_fare"))
+    )

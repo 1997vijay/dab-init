@@ -1,0 +1,8 @@
+{{if eq .package_manager "uv"}}{{skip "requirements-dev.txt"}}{{end -}}
+# Development dependencies (pip projects). Python 3.12, in a virtual environment:
+#   python -m pip install -r requirements-dev.txt -e .
+pytest
+ruff
+databricks-dlt
+databricks-connect>=16.4,<16.5
+ipykernel

@@ -1,0 +1,89 @@
+from __future__ import annotations
+from typing import Dict, Optional
+from .logger import DBRXLogger
+from .runtime import get_dbutils
+
+# ---------------------------------------------------------------------------
+# Per-environment config dictionaries
+# ---------------------------------------------------------------------------
+
+_DEV_CONFIG: Dict[str, str] = {
+    "client_id_key":    "client-id",
+    "client_secret_key":"client-secret",
+    "CATALOG_NAME":     "<dev-catalog>",
+    "ENV":              "dev",
+    "SCOPE":            "<dev-secret-scope>"
+}
+
+_PROD_CONFIG: Dict[str, str] = {
+    "client_id_key":    "client-id",
+    "client_secret_key":"client-secret",
+    "CATALOG_NAME":     "<prod-catalog>",
+    "ENV":              "prod",
+    "SCOPE":            "<prod-secret-scope>"
+}
+
+_WORKSPACE_MAP: Dict[str, tuple] = {
+    "<dev-workspace-host>": ("orders_feed Dev",  _DEV_CONFIG),
+    "<prod-workspace-host>":  ("orders_feed Prod", _PROD_CONFIG),
+}
+
+
+# ---------------------------------------------------------------------------
+# Settings class
+# ---------------------------------------------------------------------------
+
+class Settings:
+    """Environment-aware settings container for the orders_feed pipeline.
+
+    Detects the current Databricks workspace URL and loads the matching
+    environment config. Exposes every config value as an attribute and
+    provides ``table(key)`` for fully-qualified table name lookups.
+
+    Args:
+        env_override: Force ``"dev"`` or ``"prod"`` instead of auto-detecting from the workspace URL (useful in unit tests).
+    """
+
+    def __init__(self, spark, env_override: Optional[str] = None):
+        self.spark = spark
+        self._logger = DBRXLogger(log_level="INFO").get_logger()
+        cfg = self._resolve_config(env_override)
+        for key, value in cfg.items():
+            setattr(self, key, value)
+
+        # Convenience aliases kept for backwards-compatibility with notebook globals
+        self.CATALOG_NAME: str = cfg["CATALOG_NAME"]
+        self.ENV:          str = cfg["ENV"]
+        self.SCOPE:        str = cfg["SCOPE"]
+
+        # Resolve Key Vault secrets (no-op when dbutils is unavailable)
+        self.CLIENT_ID:     str = self._get_secret(cfg["client_id_key"])
+        self.CLIENT_SECRET: str = self._get_secret(cfg["client_secret_key"])
+
+    def _resolve_config(self, env_override: Optional[str]) -> Dict[str, str]:
+        if env_override:
+            mapping = {"dev": _DEV_CONFIG, "prod": _PROD_CONFIG}
+            if env_override not in mapping:
+                raise ValueError(f"env_override must be 'dev' or 'prod', got '{env_override}'")
+            cfg = mapping[env_override]
+            self._logger.info(f"Settings: env_override='{env_override}' applied.")
+            return cfg
+
+        try:
+            workspace_url = self.spark.conf.get("spark.databricks.workspaceUrl")
+        except Exception as exc:
+            raise RuntimeError("Could not detect workspace URL.Pass env_override='dev'|'prod' when running outside Databricks.") from exc
+
+        if workspace_url not in _WORKSPACE_MAP:
+            raise ReferenceError(f"No environment config for workspace '{workspace_url}'.Known workspaces: {list(_WORKSPACE_MAP)}")
+
+        env_name, cfg = _WORKSPACE_MAP[workspace_url]
+        self._logger.info(f"Settings: detected environment '{env_name}'.")
+        return cfg
+
+    def _get_secret(self, key: str):
+        """Fetch a Key Vault secret via dbutils.secrets.get, return '' on failure."""
+        try:
+            return get_dbutils().secrets.get(scope=self.SCOPE, key=key)
+        except Exception:
+            return ""

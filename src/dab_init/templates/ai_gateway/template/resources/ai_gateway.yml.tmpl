@@ -1,0 +1,180 @@
+{{- $anthropic := or (eq .providers "both") (eq .providers "anthropic") -}}
+{{- $openai := or (eq .providers "both") (eq .providers "openai") -}}
+{{- $both := eq .providers "both" -}}
+{{- $embedding := and (eq .embedding "yes") $openai -}}
+{{- $primary := "openai" -}}{{- if $both -}}{{- $primary = .primary -}}{{- else if $anthropic -}}{{- $primary = "anthropic" -}}{{- end -}}
+{{- $fallback := "anthropic" -}}{{- if eq $primary "anthropic" -}}{{- $fallback = "openai" -}}{{- end -}}
+{{- $primaryModel := .openai_model -}}{{- $fallbackModel := .anthropic_model -}}
+{{- if eq $primary "anthropic" -}}{{- $primaryModel = .anthropic_model -}}{{- $fallbackModel = .openai_model -}}{{- end -}}
+# Unity AI Gateway for {{.bundle_name}}, written by dab-init from your answers.
+#
+# Provider services hold each provider's API key and the models this project may call. Applications never
+# call them: they call the model services below, by the name <catalog>.{{.ai_schema}}.<service>.
+#
+# Before the first deploy, once per catalog (dev and prod):
+#   - The schema <catalog>.{{.ai_schema}} exists. This bundle does not create it: in a dev target with
+#     mode: development a bundle-made schema is renamed per developer, and the key secrets need one fixed place.
+#   - The API keys are Unity Catalog secrets in that schema:{{if $openai}} {{.openai_secret}}{{end}}{{if $anthropic}} {{.anthropic_secret}}{{end}}.
+#     Create each in Catalog Explorer (Catalog > <catalog> > {{.ai_schema}} > Create > Secret). The key never
+#     appears in YAML, git, CI or chat, and rotating it needs no redeploy.
+#   - The identity that deploys has USE CATALOG, USE SCHEMA and CREATE_TABLE on the schema (the chat payload
+#     table is created there).
+#
+# Calling a service: the OpenAI client with base_url = <workspace-url>/ai-gateway/mlflow/v1 and
+# model = "<catalog>.{{.ai_schema}}.{{.chat_service}}". Callers need USE CATALOG and USE SCHEMA plus EXECUTE on
+# the service (granted below).
+{{- if .dev_target}}
+#
+# Names in {{.dev_target}}: mode: development renames jobs, Genie spaces and schemas, but not these services. So
+# ai_service_prefix below gives every developer, and CI, their own services, sharing the schema and its secrets:
+#   <catalog>.{{.ai_schema}}.dev_<you>_{{.chat_service}}   (<you> is the short user name from "[dev <you>]")
+# Other targets use the names exactly as written. Deployed names: databricks bundle summary -t {{.dev_target}}
+{{- end}}
+#
+# To change a model, secret, limit or group later, edit the value here and deploy again.
+variables:
+  ai_service_prefix:
+    description: Put in front of every AI gateway service name. Empty, except in the development target.
+    default: ""
+{{- if .dev_target}}
+
+targets:
+  {{.dev_target}}:
+    variables:
+      ai_service_prefix: dev_${workspace.current_user.short_name}_
+{{- end}}
+
+resources:
+  model_provider_services:
+{{- if $anthropic}}
+    {{.bundle_name}}_anthropic:
+      parent: schemas/${var.catalog}.{{.ai_schema}}
+      model_provider_service_id: ${var.ai_service_prefix}{{.bundle_name}}_anthropic
+      comment: Anthropic provider for ${bundle.name}. API key read from a Unity Catalog secret.
+      config:
+        provider_type: EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC
+        anthropic:
+          direct:
+            api_key:
+              secret_reference:
+                name: secrets/${var.catalog}.{{.ai_schema}}.{{.anthropic_secret}}
+        allow_all_targets: false        # only the models listed below can be called through this provider
+        targets:
+          - model: "{{.anthropic_model}}"
+            native_api_types:
+              - anthropic/v1/messages
+        forward_headers: false
+        forward_query_parameters: false
+        forward_unmanaged_paths: false
+      lifecycle:
+        prevent_destroy: ${var.protect_data}
+{{- end}}
+{{- if $openai}}
+    {{.bundle_name}}_openai:
+      parent: schemas/${var.catalog}.{{.ai_schema}}
+      model_provider_service_id: ${var.ai_service_prefix}{{.bundle_name}}_openai
+      comment: OpenAI provider for ${bundle.name}. API key read from a Unity Catalog secret.
+      config:
+        provider_type: EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI
+        openai:
+          direct:
+            api_key:
+              secret_reference:
+                name: secrets/${var.catalog}.{{.ai_schema}}.{{.openai_secret}}
+        allow_all_targets: false        # only the models listed below can be called through this provider
+        targets:
+          - model: "{{.openai_model}}"
+            native_api_types:
+              - openai/v1/chat/completions
+              - openai/v1/responses
+{{- if $embedding}}
+          - model: "{{.embedding_model}}"
+            native_api_types:
+              - openai/v1/embeddings
+{{- end}}
+        forward_headers: false
+        forward_query_parameters: false
+        forward_unmanaged_paths: false
+      lifecycle:
+        prevent_destroy: ${var.protect_data}
+{{- end}}
+
+  model_services:
+    # chat: {{if $both}}{{$primary}} first, {{$fallback}} when {{$primary}} fails (429, 5xx, unavailable). A model refusal
+    # is a successful answer and does not trigger the fallback.{{else}}one provider, no fallback.{{end}} Per-user rate limit;
+    # requests and responses logged to <catalog>.{{.ai_schema}}.{{.chat_service}}_payload. Keep inference_table,
+    # rate_limits and grants: check_bundle fails a chat service without inference_table.
+    chat:                               # bundle key: keep it stable; the service name is model_service_id
+      parent: schemas/${var.catalog}.{{.ai_schema}}
+      model_service_id: ${var.ai_service_prefix}{{.chat_service}}
+      comment: Chat model of ${bundle.name}.
+      config:
+        routing:
+          destinations:
+            - name: {{$primary}}-primary
+              destination_type: DESTINATION_TYPE_EXTERNAL_FOUNDATION_MODEL
+              external_model_config:
+                model_provider_service: model-provider-services/${var.catalog}.{{.ai_schema}}.${var.ai_service_prefix}{{.bundle_name}}_{{$primary}}
+                target:
+                  model: "{{$primaryModel}}"
+{{- if $both}}
+          fallback:
+            destinations:
+              - name: {{$fallback}}-fallback
+                destination_type: DESTINATION_TYPE_EXTERNAL_FOUNDATION_MODEL
+                external_model_config:
+                  model_provider_service: model-provider-services/${var.catalog}.{{.ai_schema}}.${var.ai_service_prefix}{{.bundle_name}}_{{$fallback}}
+                  target:
+                    model: "{{$fallbackModel}}"
+{{- end}}
+        rate_limits:
+          - key: RATE_LIMIT_KEY_USER_DEFAULT
+            renewal_period: RATE_LIMIT_RENEWAL_PERIOD_MINUTE
+            requests: {{.chat_limit}}
+        inference_table:
+          parent: schemas/${var.catalog}.{{.ai_schema}}
+          table_name_prefix: ${var.ai_service_prefix}{{.chat_service}}
+      grants:
+        - principal: "{{.readers_group}}"
+          privileges: [EXECUTE]
+      lifecycle:
+        prevent_destroy: ${var.protect_data}
+        depends_on:
+{{- if $anthropic}}
+          - resource: model_provider_services.{{.bundle_name}}_anthropic
+{{- end}}
+{{- if $openai}}
+          - resource: model_provider_services.{{.bundle_name}}_openai
+{{- end}}
+{{- if $embedding}}
+
+    # embedding: one pinned model, NO fallback. Vectors from two models cannot be compared; a fallback would
+    # silently return vectors that match the wrong documents. A failed call must fail loudly. Changing the
+    # embedding model means re-embedding everything in the same release.
+    embedding:
+      parent: schemas/${var.catalog}.{{.ai_schema}}
+      model_service_id: ${var.ai_service_prefix}{{.embedding_service}}
+      comment: Embedding model of ${bundle.name}. One pinned OpenAI model, no fallback.
+      config:
+        routing:
+          destinations:
+            - name: openai-embedding
+              destination_type: DESTINATION_TYPE_EXTERNAL_FOUNDATION_MODEL
+              external_model_config:
+                model_provider_service: model-provider-services/${var.catalog}.{{.ai_schema}}.${var.ai_service_prefix}{{.bundle_name}}_openai
+                target:
+                  model: "{{.embedding_model}}"
+                  native_api_types:
+                    - openai/v1/embeddings
+        rate_limits:
+          - key: RATE_LIMIT_KEY_USER_DEFAULT
+            renewal_period: RATE_LIMIT_RENEWAL_PERIOD_MINUTE
+            requests: {{.embedding_limit}}
+      grants:
+        - principal: "{{.readers_group}}"
+          privileges: [EXECUTE]
+      lifecycle:
+        prevent_destroy: ${var.protect_data}
+        depends_on:
+          - resource: model_provider_services.{{.bundle_name}}_openai
+{{- end}}

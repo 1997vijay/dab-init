@@ -1,0 +1,67 @@
+# {{.project_name}}
+
+A Databricks bundle project created by dab-init: {{if eq .include_job "yes"}}a job, {{end}}{{if eq .include_pipeline "yes"}}a Lakeflow pipeline, {{end}}shared code in
+`src/{{.package_name}}/common/`, tests, and GitHub Actions that deploy `{{.dev_branch}}` to dev and `main` to prod.
+
+## Getting started
+
+1. Sign in to the dev workspace: `databricks auth login --host {{.dev_host}}`
+2. Install the development tools:
+{{- if eq .package_manager "uv"}}
+   `uv sync` (Python 3.12 and the dev dependencies in `.venv`)
+{{- else}}
+   `py -3.12 -m venv .venv` (Windows) or `python3.12 -m venv .venv`, activate it, then
+   `python -m pip install -r requirements-dev.txt -e .`
+{{- end}}
+3. Run the tests: `{{if eq .package_manager "uv"}}uv run {{end}}pytest`. Tests that use the `spark` fixture run on
+   Databricks through Databricks Connect; `tests/common` runs offline.
+4. Deploy your dev copy: `databricks bundle deploy -t dev`.{{if eq .include_job "yes"}} Run the job: `databricks bundle run -t dev {{.job_name}}`.{{end}}{{if eq .include_pipeline "yes"}}
+   Run the pipeline: `databricks bundle run -t dev {{.project_name}}_etl`.{{end}}{{if and (eq .include_job "no") (eq .include_pipeline "no")}} Add a job first: `dab-init add job <name>`.{{end}}
+   Development mode prefixes everything with `[dev <you>]` (schemas: `dev_<you>_`) and pauses schedules.
+5. Merges to `{{.dev_branch}}` deploy dev as the dev deploy service principal (its own copy: `[dev <sp-name>]`
+   names);{{if eq .include_staging "yes"}} merges to `staging` deploy the staging workspace the way prod is deployed;{{end}} merges to `main`
+   deploy prod. All only from GitHub Actions. The one-time setup (service principals, {{if eq .ci_auth "oidc"}}federation policies{{else}}their OAuth secrets{{end}}, GitHub
+   environments) is in [docs/CICD_SETUP.md](docs/CICD_SETUP.md).
+
+## Layout
+
+- `databricks.yml`: bundle settings, variables, the dev{{if eq .include_staging "yes"}}, staging{{end}} and prod targets
+- `resources/`: the schema{{if eq .include_job "yes"}}, the job{{end}}{{if eq .include_pipeline "yes"}}, the pipeline{{end}}
+- `src/{{.package_name}}/common/`: `Settings` (each target's catalog, schema, secrets), `DBRXLogger`,
+  `get_spark` / `get_dbutils`
+{{- if eq .include_job "yes"}}
+- `src/{{.job_name}}.py`: the job's {{if eq .task_type "notebook"}}notebook{{else}}Python file{{end}}
+{{- end}}
+{{- if eq .include_pipeline "yes"}}
+- `src/{{.project_name}}_etl/transformations/`: the pipeline's transformations
+{{- end}}
+- `tests/`: pytest; `tests/common` checks the shared code
+- `fixtures/`: test data for the `load_fixture` fixture
+- `.github/workflows/`: deploy-dev, deploy-prod{{if eq .pr_checks "yes"}}, pr-checks{{end}}
+
+## Settings and secrets
+
+Dev's and prod's catalog and secret scope are in `_DEV_CONFIG` and `_PROD_CONFIG`, at the top of
+`src/{{.package_name}}/common/settings.py`. `Settings(spark)` picks one from the workspace URL (`_WORKSPACE_MAP`),
+so notebooks and jobs pass nothing:
+
+```python
+from {{.package_name}}.common import Settings
+
+settings = Settings(spark)                       # Settings(spark, env_override="prod") picks one by hand
+settings.CATALOG_NAME, settings.SCOPE, settings.ENV
+settings.CLIENT_ID, settings.CLIENT_SECRET       # the secrets client_id_key / client_secret_key in SCOPE
+dbutils.secrets.get(settings.SCOPE, "api-key")   # the environment's secret scope ({{.project_name}}-dev / -prod)
+```
+
+Every key in the dicts becomes an attribute: add your own (a schema, a volume). When dev and prod share a
+workspace, `_WORKSPACE_MAP` lists it twice and Python keeps the prod line: pass `env_override="dev"` in dev. When
+a catalog or secret scope changes, change it in the dicts and in `databricks.yml`.
+
+## Adding more
+
+```
+dab-init add job NAME        another job wired to the same settings
+dab-init add workflows       CI/CD workflows (if you deleted or never had them)
+dab-init add common          the shared code, into another project
+```

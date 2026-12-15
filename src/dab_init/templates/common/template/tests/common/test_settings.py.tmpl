@@ -1,0 +1,100 @@
+"""Settings: the environment from the workspace URL, or from env_override."""
+
+import pytest
+
+import {{.package_name}}.common.settings as settings_module
+from {{.package_name}}.common import Settings
+
+PROJECT = (dict(settings_module._DEV_CONFIG), dict(settings_module._PROD_CONFIG), dict(settings_module._WORKSPACE_MAP))
+KEYS = {"client_id_key", "client_secret_key", "CATALOG_NAME", "ENV", "SCOPE"}
+DEV = {"client_id_key": "client-id", "client_secret_key": "client-secret", "CATALOG_NAME": "dev_cat", "ENV": "dev",
+       "SCOPE": "orders-dev"}
+PROD = {"client_id_key": "client-id", "client_secret_key": "client-secret", "CATALOG_NAME": "prod_cat", "ENV": "prod",
+        "SCOPE": "orders-prod"}
+SECRETS = {("orders-dev", "client-id"): "dev-app-id", ("orders-prod", "client-id"): "prod-app-id"}
+
+
+class FakeSpark:
+    """Just enough of a SparkSession: the workspace URL conf."""
+
+    def __init__(self, workspace_url=None):
+        self.conf = _Conf(workspace_url)
+
+
+class _Conf:
+    def __init__(self, url):
+        self._url = url
+
+    def get(self, key):
+        if key != "spark.databricks.workspaceUrl" or self._url is None:
+            raise RuntimeError(f"no conf {key}")
+        return self._url
+
+
+class FakeDbutils:
+    """Just enough of dbutils: secrets.get."""
+
+    def __init__(self, secrets):
+        self.secrets = self
+        self._values = secrets
+
+    def get(self, scope, key):
+        if (scope, key) not in self._values:
+            raise RuntimeError("Secret does not exist")
+        return self._values[(scope, key)]
+
+
+@pytest.fixture(autouse=True)
+def known_config(monkeypatch):
+    monkeypatch.setattr(settings_module, "_DEV_CONFIG", DEV)
+    monkeypatch.setattr(settings_module, "_PROD_CONFIG", PROD)
+    monkeypatch.setattr(settings_module, "_WORKSPACE_MAP", {"dev.host": ("Orders Dev", DEV),
+                                                            "prod.host": ("Orders Prod", PROD)})
+    monkeypatch.setattr(settings_module, "get_dbutils", lambda: FakeDbutils(SECRETS))
+
+
+def test_this_projects_config_has_every_key():
+    dev, prod, workspaces = PROJECT
+    assert KEYS <= set(dev) and KEYS <= set(prod)
+    assert (dev["ENV"], prod["ENV"]) == ("dev", "prod")
+    known = [dev, prod{{if eq .include_staging "yes"}}, dict(settings_module._STAGING_CONFIG){{end}}]
+    assert workspaces and all(cfg in known for _name, cfg in workspaces.values())
+
+
+def test_the_workspace_url_picks_the_environment():
+    prod = Settings(FakeSpark("prod.host"))
+    assert (prod.ENV, prod.CATALOG_NAME, prod.SCOPE) == ("prod", "prod_cat", "orders-prod")
+    assert (Settings(FakeSpark("dev.host")).ENV, Settings(FakeSpark("dev.host")).CATALOG_NAME) == ("dev", "dev_cat")
+
+
+def test_env_override():
+    assert Settings(FakeSpark(), env_override="prod").CATALOG_NAME == "prod_cat"
+    with pytest.raises(ValueError, match="qa"):
+        Settings(FakeSpark(), env_override="qa")
+
+
+def test_an_unknown_workspace_is_refused():
+    with pytest.raises(ReferenceError, match="other.host"):
+        Settings(FakeSpark("other.host"))
+
+
+def test_without_a_workspace_url_env_override_is_needed():
+    with pytest.raises(RuntimeError, match="env_override"):
+        Settings(FakeSpark())
+
+
+def test_every_value_is_an_attribute_and_secrets_come_from_the_scope():
+    settings = Settings(FakeSpark("prod.host"))
+    assert settings.client_id_key == "client-id"
+    assert settings.CLIENT_ID == "prod-app-id"
+    assert settings.CLIENT_SECRET == ""                   # missing in the scope: empty, never an error
+{{if eq .include_staging "yes"}}
+
+def test_staging_has_its_own_config(monkeypatch):
+    assert KEYS <= set(settings_module._STAGING_CONFIG) and settings_module._STAGING_CONFIG["ENV"] == "staging"
+    staging = {**DEV, "CATALOG_NAME": "staging_cat", "ENV": "staging", "SCOPE": "orders-staging"}
+    monkeypatch.setattr(settings_module, "_STAGING_CONFIG", staging)
+    monkeypatch.setitem(settings_module._WORKSPACE_MAP, "staging.host", ("Orders Staging", staging))
+    assert Settings(FakeSpark("staging.host")).CATALOG_NAME == "staging_cat"
+    assert Settings(FakeSpark(), env_override="staging").SCOPE == "orders-staging"
+{{end -}}

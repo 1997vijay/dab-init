@@ -1,0 +1,84 @@
+# Deploy the {{.project_name}} bundle to the PROD workspace on every push (merge) to main.
+# Branch flow: {{.dev_branch}} → dev workspace (deploy-dev{{.workflow_suffix}}.yml),{{if eq .include_staging "yes"}} staging → staging workspace
+#   (deploy-staging{{.workflow_suffix}}.yml),{{end}} main → prod workspace (this file).
+#   validate, save a plan, show it, deploy exactly that plan            (environment "prod")
+#   Approval before prod: add required reviewers to the GitHub environment "prod" (Settings → Environments);
+#   the job then waits for one of them. Set its deployment branches to main only either way.
+# Prod never deletes or recreates resources silently: without --auto-approve the deploy stops on destructive
+# changes. Re-run from "Run workflow" with auto_approve ticked after reviewing the plan.
+# One-time setup (service principals, GitHub sign-in, GitHub environments): {{if ne .working_directory "."}}{{.working_directory}}/{{end}}docs/CICD_SETUP.md
+{{if eq .ci_auth "oidc"}}# Signs in with GitHub OIDC (environment "prod"). No Databricks tokens are stored in GitHub.
+{{- else}}# Signs in as the deploy service principal with its OAuth secret: the secret DATABRICKS_CLIENT_SECRET of the
+# GitHub environment "prod". No personal Databricks tokens are stored in GitHub.
+{{- end}}
+# Keep this file in .github/workflows at the repository root.
+
+name: Deploy prod{{if .workflow_suffix}} ({{slice .workflow_suffix 1}}){{end}}
+
+on:
+  push:
+    branches: [main]
+{{- if ne .working_directory "."}}
+    paths: ["{{.working_directory}}/**", ".github/workflows/deploy-prod{{.workflow_suffix}}.yml"]
+{{- end}}
+  workflow_dispatch:
+    inputs:
+      auto_approve:
+        description: Allow deploys that delete or recreate resources (review the plan first)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:                                 # a newer commit waiting for approval replaces an older waiting one
+  group: deploy-prod{{.workflow_suffix}}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: "{{.working_directory}}"    # folder that contains databricks.yml
+
+jobs:
+  deploy-prod:
+    name: Deploy prod
+    runs-on: ubuntu-latest
+    environment: prod
+    permissions:
+{{- if eq .ci_auth "oidc"}}
+      id-token: write
+{{- end}}
+      contents: read
+    env:
+      DATABRICKS_AUTH_TYPE: {{if eq .ci_auth "oidc"}}github-oidc{{else}}oauth-m2m{{end}}
+      DATABRICKS_HOST: ${{"{{"}} vars.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{"{{"}} vars.DATABRICKS_CLIENT_ID }}
+{{- if ne .ci_auth "oidc"}}
+      DATABRICKS_CLIENT_SECRET: ${{"{{"}} secrets.DATABRICKS_CLIENT_SECRET }}
+{{- end}}
+      AUTO_APPROVE: ${{"{{"}} github.event_name == 'workflow_dispatch' && inputs.auto_approve }}
+    steps:
+      - uses: actions/checkout@v5
+{{- if eq .package_manager "uv"}}
+      - uses: astral-sh/setup-uv@v10.4.2      # needed only if the bundle builds a wheel with `uv build`; harmless otherwise
+{{- end}}
+      - uses: databricks/setup-cli@v1.23.0
+      - run: databricks bundle validate -t prod
+      - name: Plan
+        run: databricks bundle plan -t prod -o json > plan.json
+      - name: Show plan
+        run: |
+          {
+            echo "### Bundle plan: prod"
+            echo '```'
+            databricks bundle plan -t prod
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Deploy the saved plan
+        run: |
+          extra=""
+          if [ "$AUTO_APPROVE" = "true" ]; then extra="--auto-approve"; fi
+          databricks bundle deploy -t prod --plan plan.json $extra
+      - name: Deployment summary
+        if: success()
+        run: databricks bundle summary -t prod | tee -a "$GITHUB_STEP_SUMMARY"

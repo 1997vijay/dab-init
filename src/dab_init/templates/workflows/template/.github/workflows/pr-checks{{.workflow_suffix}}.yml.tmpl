@@ -1,0 +1,99 @@
+{{if eq .pr_checks "no"}}{{skip "pr-checks{{.workflow_suffix}}.yml"}}{{end -}}
+# Checks on pull requests into {{.dev_branch}} and main for the {{.project_name}} bundle. Nothing is deployed.
+#   test   lint and unit tests. Databricks Connect runs the tests on dev serverless compute, so this job
+#          signs in to dev{{if eq .ci_auth "oidc"}} with OIDC{{else}} with the deploy service principal's OAuth secret{{end}} (environment "dev")
+#   plan   validate + plan the bundle against dev (what a merge deploys). Delete this job for "lint and tests only".
+# Dev branch renamed? Change on.pull_request.branches.
+# Making these checks required for merging is a branch protection setting, and only if the team asked for it.
+# Keep this file in .github/workflows at the repository root.
+
+name: PR checks{{if .workflow_suffix}} ({{slice .workflow_suffix 1}}){{end}}
+
+on:
+  pull_request:
+    branches: ["{{.dev_branch}}",{{if eq .include_staging "yes"}} "staging",{{end}} main]
+{{- if ne .working_directory "."}}
+    paths: ["{{.working_directory}}/**", ".github/workflows/pr-checks{{.workflow_suffix}}.yml"]
+{{- end}}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks{{.workflow_suffix}}-${{"{{"}} github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: "{{.working_directory}}"    # folder that contains databricks.yml
+
+jobs:
+  test:
+    name: Lint and tests
+    runs-on: ubuntu-latest
+    environment: dev                         # Databricks Connect needs a workspace: tests run on dev
+    permissions:
+{{- if eq .ci_auth "oidc"}}
+      id-token: write
+{{- end}}
+      contents: read
+    env:
+      DATABRICKS_AUTH_TYPE: {{if eq .ci_auth "oidc"}}github-oidc{{else}}oauth-m2m{{end}}
+      DATABRICKS_HOST: ${{"{{"}} vars.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{"{{"}} vars.DATABRICKS_CLIENT_ID }}
+{{- if ne .ci_auth "oidc"}}
+      DATABRICKS_CLIENT_SECRET: ${{"{{"}} secrets.DATABRICKS_CLIENT_SECRET }}
+{{- end}}
+      DATABRICKS_SERVERLESS_COMPUTE_ID: auto  # serverless compute for Databricks Connect
+    steps:
+      - uses: actions/checkout@v5
+{{- if eq .package_manager "pip"}}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"             # the project's requires-python (Databricks Connect 16.4)
+          cache: pip
+          cache-dependency-path: "{{if ne .working_directory "."}}{{.working_directory}}/{{end}}requirements-dev.txt"
+      - run: python -m pip install -r requirements-dev.txt -e .
+      - run: ruff check .
+      - run: pytest -q
+{{- else}}
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --dev                   # use --locked once uv.lock is committed
+      - run: uv run ruff check .
+      - run: uv run pytest -q
+{{- end}}
+
+  plan:
+    name: Validate and plan (dev)
+    needs: test
+    runs-on: ubuntu-latest
+    environment: dev
+    permissions:
+{{- if eq .ci_auth "oidc"}}
+      id-token: write
+{{- end}}
+      contents: read
+    env:
+      DATABRICKS_AUTH_TYPE: {{if eq .ci_auth "oidc"}}github-oidc{{else}}oauth-m2m{{end}}
+      DATABRICKS_HOST: ${{"{{"}} vars.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{"{{"}} vars.DATABRICKS_CLIENT_ID }}
+{{- if ne .ci_auth "oidc"}}
+      DATABRICKS_CLIENT_SECRET: ${{"{{"}} secrets.DATABRICKS_CLIENT_SECRET }}
+{{- end}}
+    steps:
+      - uses: actions/checkout@v5
+{{- if eq .package_manager "uv"}}
+      - uses: astral-sh/setup-uv@v10.4.2      # needed only if the bundle builds a wheel with `uv build`; harmless otherwise
+{{- end}}
+      - uses: databricks/setup-cli@v1.23.0
+      - run: databricks bundle validate -t dev
+      - name: Plan
+        run: |
+          {
+            echo "### Bundle plan: dev"
+            echo '```'
+            databricks bundle plan -t dev
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

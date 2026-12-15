@@ -1,0 +1,50 @@
+# Genie agent {{.genie_name}}, written by dab-init. The bundle creates the space in every target.
+#
+# dev:  each deploy in a dev target with mode: development creates that person's own copy, titled
+#       "[dev <you>] {{.title}}", under their bundle folder. CI's dev deploy makes the service principal's copy.
+# prod: one space under the bundle's root folder; the group in permissions below can run it.
+#
+# Tune it, then keep the result in git:
+#   1. databricks bundle deploy -t dev, then open "[dev <you>] {{.title}}" in Genie.
+#   2. Tune instructions, example SQL and joins in the UI.
+#   3. python tools/genie_sync.py {{.genie_name}} --space-id <space id from the URL>
+#      It exports the space and rewrites the definition below with ${var.catalog} and the schema reference,
+#      so the same file works in dev and prod.
+#   4. Commit and merge: the CI/CD workflows deploy dev and prod.
+#
+# The tables must exist in each target before its deploy (run the project's job there first). Readers need
+# SELECT on the tables and CAN USE on the SQL warehouse (warehouse_id).
+#
+# Keeping an existing space instead (flow B): bind it once with
+#   databricks bundle deployment bind {{.genie_name}} <space id> -t dev
+# That needs a dev target without mode: development (which renames the space) and with one fixed root_path
+# for every deployer (not the deployer's own folder). title, description and parent_path must match the space exactly:
+# a changed parent_path deletes and recreates it (new ID, conversations gone).
+targets:
+  prod:
+    resources:
+      genie_spaces:
+        {{.genie_name}}:
+          permissions:
+            - group_name: "{{.readers_group}}"
+              level: CAN_RUN
+
+resources:
+  genie_spaces:
+    {{.genie_name}}:                    # bundle key: keep it stable
+      title: "{{.title}}"
+      description: "{{.description}}"
+      warehouse_id: ${var.warehouse_id}
+      parent_path: ${workspace.root_path}   # exists after any deploy; changing it recreates the space
+      lifecycle:
+        prevent_destroy: ${var.protect_data}
+      # genie_sync: tables use ${var.catalog}.{{.schema_ref}}; everything below is rewritten by tools/genie_sync.py
+      serialized_space:
+        version: 2
+        data_sources:
+          tables: {{.tables_flow}}
+        instructions:
+          text_instructions:
+            - id: "00000000000000000000000000000001"
+              content:
+                - "Describe the terms, filters and units people ask about, for example: revenue is the sum of amount for completed orders."
