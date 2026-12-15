@@ -299,3 +299,7 @@ uv build                                         # dist/dab_init-<version>-py3-n
 - Set `DAB_INIT_YAML_SAMPLES` to a folder of bundle YAML templates to cross-check the built-in YAML reader
   against PyYAML.
 - For a new version, raise `__version__` in `src/dab_init/__init__.py`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
