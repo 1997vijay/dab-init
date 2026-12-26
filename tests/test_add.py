@@ -213,7 +213,8 @@ def test_existing_workflow_files_are_skipped_then_forced(dp_project, answers, ca
 
 def test_add_common_force_moves_an_older_project_to_targets(render, answers, capsys):
     # A project from dab-init 0.1.5 or older: its schema resource creates ${var.schema}, default orders_feed.
-    made = render("project", {"project_name": "orders_feed", **HOSTS, "include_job": "no"}) / "orders_feed"
+    made = render("project", {"project_name": "orders_feed", **HOSTS, "include_job": "no",
+                              "setup_catalog": "no"}) / "orders_feed"
     schema = made / "resources" / "orders_feed.schema.yml"
     schema.write_text(schema.read_text(encoding="utf-8").replace("name: orders_feed", "name: ${var.schema}"),
                       encoding="utf-8")
@@ -449,12 +450,12 @@ def test_add_output_equals_new_for_the_same_answers(render, spaced_tmp, answers,
     new_answers = {"project_name": "orders_feed", **HOSTS, "dev_branch": "main_dev", "pr_checks": "yes", **staging}
     made = render("project", new_answers) / "orders_feed"
     bare = spaced_tmp / "bare bundle"
-    for rel in ("databricks.yml", "pyproject.toml", "resources/orders_feed.schema.yml", "src/orders_feed/__init__.py"):
+    for rel in ("databricks.yml", "pyproject.toml", "src/orders_feed/__init__.py"):
         (bare / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(made / rel, bare / rel)
     answers["Dev branch"] = "main_dev"
     answers["pull requests"] = "yes"
-    for args in (("common",), ("job", "orders_feed_job"), ("workflows",)):
+    for args in (("common",), ("catalog",), ("job", "orders_feed_job"), ("workflows",)):
         assert run(*args, "--project", bare) == 0, args
     added = [f for f in _files(bare) if f not in ("databricks.yml", "pyproject.toml",
                                                    "resources/orders_feed.schema.yml", "src/orders_feed/__init__.py")]
@@ -504,7 +505,8 @@ DAB_ANSWERS = {"project_name": "orders_feed", "dev_host": "https://dev.example.c
 
 @pytest.fixture
 def dab_project(render):
-    return render("project", DAB_ANSWERS) / "orders_feed"
+    # With one schema resource per project, not the catalog setup job.
+    return render("project", {**DAB_ANSWERS, "setup_catalog": "no"}) / "orders_feed"
 
 
 def _pasted_variables(out):
@@ -623,6 +625,17 @@ def test_add_ai_gateway_on_a_dab_init_project(dab_project, answers, capsys):
     out = capsys.readouterr().out
     assert "engine: direct" not in out
     assert not _pasted_variables(out) and "orders_feed_chat" in out
+
+
+def test_ai_gateway_and_genie_on_a_project_with_the_catalog_setup(render, answers, capsys):
+    # The setup job creates the schemas, so there is no schema resource and no protect_data variable.
+    p = render("project", {"project_name": "orders_feed", **HOSTS}) / "orders_feed"
+    assert run("ai-gateway", "--project", p) == 0
+    assert _pasted_variables(capsys.readouterr().out) == {"protect_data"}
+    answers["tables"] = "gold.orders"
+    assert run("genie", "orders_analyst", "--project", p) == 0
+    tables = _genie(p)["resources"]["genie_spaces"]["orders_analyst"]["serialized_space"]["data_sources"]["tables"]
+    assert tables == [{"identifier": "${var.catalog}.gold.orders"}]
 
 
 # -- add genie ---------------------------------------------------------------------------------------------------
@@ -762,3 +775,70 @@ def test_checklist_with_staging():
                    "dev, staging and prod", "https://staging.example.com", "orders_feed-staging", "stg",
                    "databricks bundle validate -t staging"):
         assert needle in text, needle
+
+
+# -- add catalog -----------------------------------------------------------------------------------------------
+
+def test_add_catalog_writes_the_job_the_script_and_its_tests(dp_project, answers, capsys):
+    answers["Schemas"] = "raw, gold"
+    answers["Your team's group"] = "SALES_DEVELOPER"
+    answers["Read-only group"] = "SALES_READER"
+    assert run("catalog", "--project", dp_project) == 0
+    out = capsys.readouterr().out
+    text = (dp_project / "src/setup_catalog.py").read_text(encoding="utf-8")
+    assert '"SALES_DEVELOPER": ["ALL PRIVILEGES"]' in text and "SALES_READER" in text and "_STAGING_GRANTS" not in text
+    assert (dp_project / "resources/setup_catalog.job.yml").is_file()
+    assert (dp_project / "tests/common/test_setup_catalog.py").is_file()
+    assert not (dp_project / "src/legacy_app/common").exists()                  # the script needs nothing else
+    assert "databricks bundle run -t dev setup_catalog" in out and "CREATE CATALOG ON METASTORE" in out
+
+
+def test_add_catalog_follows_the_targets_and_the_workflows(dp_project, answers, capsys):
+    yml = dp_project / "databricks.yml"
+    yml.write_text(yml.read_text(encoding="utf-8").replace("  prod:\n", STAGING_TARGET + "  prod:\n"), encoding="utf-8")
+    _git_init(dp_project)
+    assert run("workflows", "--project", dp_project) == 0
+    assert "setup_catalog" not in (dp_project / ".github/workflows/deploy-prod.yml").read_text(encoding="utf-8")
+    capsys.readouterr()
+    assert run("catalog", "--project", dp_project) == 0
+    assert "_STAGING_GRANTS" in (dp_project / "src/setup_catalog.py").read_text(encoding="utf-8")
+    assert "dab-init add workflows --force" in capsys.readouterr().out          # the workflows don't run it yet
+    assert run("workflows", "--project", dp_project, "--force") == 0            # now the bundle has the job
+    for env in ("dev", "staging", "prod"):
+        text = (dp_project / f".github/workflows/deploy-{env}.yml").read_text(encoding="utf-8")
+        assert f"bundle run -t {env} setup_catalog" in text, env
+    capsys.readouterr()
+    assert run("catalog", "--project", dp_project, "--force") == 0
+    assert "add workflows --force" not in capsys.readouterr().out
+
+
+def test_add_catalog_names_a_schema_the_bundle_creates_too(dp_project, answers, capsys):
+    (dp_project / "resources").mkdir(exist_ok=True)
+    (dp_project / "resources/gold.schema.yml").write_text(
+        "resources:\n  schemas:\n    gold:\n      name: gold\n      catalog_name: ${var.catalog}\n", encoding="utf-8")
+    assert run("catalog", "--project", dp_project) == 0
+    out = capsys.readouterr().out
+    assert "schemas.gold" in out and "already exists" in out
+
+
+@pytest.mark.parametrize(("question", "answer"), [("Schemas", "raw,,gold"), ("Schemas", "raw,raw"),
+                                                  ("Your team's group", "bad`group")])
+def test_add_catalog_refuses_names_databricks_cannot_use(dp_project, answers, capsys, question, answer):
+    answers[question] = answer
+    assert run("catalog", "--project", dp_project) == 2
+    assert not (dp_project / "src/setup_catalog.py").exists()
+
+
+def test_add_catalog_needs_a_bundle(tmp_path, capsys):
+    assert run("catalog", "--project", tmp_path) == 2
+    assert "databricks.yml" in capsys.readouterr().err
+
+
+def test_checklist_with_the_catalog_setup():
+    base = {"project_name": "orders_feed", "package_manager": "uv", "dev_catalog": "dev", "prod_catalog": "prod",
+            "include_job": "yes"}
+    text = checklist({**base, "setup_catalog": "yes", "developers_group": "SALES_DEVELOPER", "readers_group": "none"},
+                     git_done=True, deps_done=True)
+    assert "CREATE CATALOG" in text and "SALES_DEVELOPER" in text and "none" not in text
+    assert "Check that the catalogs" not in text                               # the job creates them
+    assert "Check that the catalogs dev and prod exist" in checklist(base, git_done=True, deps_done=True)

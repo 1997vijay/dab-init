@@ -25,7 +25,7 @@ Replace `OWNER/REPO` and the IDs below. A workspace admin does steps 1–3, a re
 | Merge to which branch deploys the prod workspace (`{{.prod_host}}`) | `main` | `.github/workflows/deploy-prod{{.workflow_suffix}}.yml` |
 | Checks on pull requests | {{if eq .pr_checks "yes"}}lint + tests + dev plan{{else}}none{{end}} | `.github/workflows/pr-checks{{.workflow_suffix}}.yml`{{if eq .pr_checks "no"}} (absent = none; run `dab-init add workflows` again and answer yes to add it){{end}} |
 | Approval before {{if eq .include_staging "yes"}}staging and {{end}}prod | required reviewers: `<names>` / none | {{if eq .include_staging "yes"}}`staging` and {{end}}`prod` environment{{if eq .include_staging "yes"}}s{{end}} (step 4) |
-| Target the dev deploy uses | `dev` (development mode: `[dev <sp-name>]` names, schema `dev_<sp-name>_...`) | `-t` in `deploy-dev{{.workflow_suffix}}.yml` |
+| Target the dev deploy uses | `dev` (development mode: `[dev <sp-name>]` names{{if ne .setup_catalog "yes"}}, schema `dev_<sp-name>_...`{{end}}) | `-t` in `deploy-dev{{.workflow_suffix}}.yml` |
 | Where each deploy goes | the deployer's own folder, `/Workspace/Users/<user name>/{{.project_name}}/<target>`; jobs and pipelines run as the deployer | `root_path` in `databricks.yml` |
 | Smoke run after the dev deploy | none | `SMOKE_JOB` in `deploy-dev{{.workflow_suffix}}.yml` (a job resource key) |
 | Sign-in from GitHub | {{if eq .ci_auth "oidc"}}OIDC (federation policies, step 3){{else}}OAuth secret of each deploy SP (step 3){{end}} | env block of every Databricks job; `dab-init add workflows --force` changes it |
@@ -54,6 +54,27 @@ the GitHub variables.
 
 ## 2. Permissions
 
+{{if eq .setup_catalog "yes" -}}
+The `setup_catalog` job creates each catalog and its schemas and applies the grants in `src/setup_catalog.py`. Every
+deploy workflow runs it first, as its deploy SP, so that SP needs to create catalogs (run once in a SQL editor as a
+metastore admin; use the application IDs in backticks):
+
+```sql
+GRANT CREATE CATALOG ON METASTORE TO `<dev-deploy-sp-application-id>`;
+{{if eq .include_staging "yes"}}GRANT CREATE CATALOG ON METASTORE TO `<staging-deploy-sp-application-id>`;
+{{end}}GRANT CREATE CATALOG ON METASTORE TO `<prod-deploy-sp-application-id>`;
+```
+
+- **Owner:** the SP that creates a catalog owns it, which the grants need. Let the workflow create it. If a catalog
+  exists already, its owner gives the SP access instead:
+  ``GRANT USE CATALOG, CREATE SCHEMA, MANAGE ON CATALOG {{.prod_catalog}} TO `<prod-deploy-sp-application-id>`;``
+- **Groups:** the groups in `src/setup_catalog.py` must exist at account level. A missing one fails the job, after it
+  has applied the other grants.
+- **Changing access:** edit `_DEV_GRANTS`{{if eq .include_staging "yes"}}, `_STAGING_GRANTS`{{end}} or `_PROD_GRANTS` and merge. A privilege you take off a list is revoked.
+
+The jobs run as the deploy SP, so they can read and write everything in its catalog. Grant it `SELECT` on any source
+tables outside.
+{{- else -}}
 Unity Catalog (run in a SQL editor as a catalog owner; use the application IDs in backticks):
 
 ```sql
@@ -69,6 +90,7 @@ GRANT USE_CATALOG, CREATE_SCHEMA ON CATALOG {{.prod_catalog}} TO `<prod-deploy-s
 
 Each deploy SP owns the schemas it creates, so its jobs can read and write them. Grant it `SELECT` on any source
 tables outside them.
+{{- end}}
 
 Workspace (prod, `{{.prod_host}}`):
 - If jobs use serverless compute, make sure serverless is enabled for the workspace; for classic clusters give
@@ -215,7 +237,7 @@ answer `oidc` to the sign-in question, and follow the new step 3 of this file. T
 {{- end}}
 
 Dev deployments made by CI use development mode, so they appear as `[dev <sp-name>] ...` with schedules paused,
-in the dev deploy SP's folder, with the schema `dev_<sp-name>_{{.project_name}}`. Your own copy is
+in the dev deploy SP's folder{{if ne .setup_catalog "yes"}}, with the schema `dev_<sp-name>_{{.project_name}}`{{end}}. Your own copy is
 `databricks bundle deploy -t dev`: `[dev <you>]` names, in your folder.
 
 ## Troubleshooting
@@ -229,6 +251,9 @@ in the dev deploy SP's folder, with the schema `dev_<sp-name>_{{.project_name}}`
 {{- else}}
 | Sign-in fails (401, `invalid_client`) | The secret is wrong or expired, or `DATABRICKS_CLIENT_ID` is not the application ID of the service principal that owns it. Generate a new secret (step 3) and set it again (step 4). |
 | Sign-in fails with an empty client secret | `DATABRICKS_CLIENT_SECRET` is missing from the environment the job uses (a repository secret, or set on the other environment). Set it on that environment (step 4). |
+{{- end}}
+{{- if eq .setup_catalog "yes"}}
+| `setup_catalog` fails | Its error says which step failed and what is missing: usually `CREATE CATALOG` for the deploy SP, or a group that does not exist (step 2). |
 {{- end}}
 | `PERMISSION_DENIED: CREATE_SCHEMA` | Missing catalog grant for the deploy SP (step 2). |
 | Prod deploy stops with "requires confirmation" | The plan deletes or recreates something. Read the plan; if intended, run *Deploy prod* manually with `auto_approve`. |

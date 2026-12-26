@@ -1,0 +1,51 @@
+{
+  "welcome_message": "Adding the catalog setup job.",
+  "properties": {
+    "schemas": {
+      "type": "string",
+      "default": "raw,silver,gold",
+      "description": "Schemas to create (comma-separated)",
+      "order": 1,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*( *, *[A-Za-z_][A-Za-z0-9_]*)*$",
+      "pattern_match_failure_message": "Comma-separated names of letters, digits and underscores, for example raw,silver,gold."
+    },
+    "developers_group": {
+      "type": "string",
+      "default": "data-engineers",
+      "description": "Your team's group: full use of dev, read-only in prod",
+      "order": 2,
+      "pattern": "^[^`\\\"\\\\]+$",
+      "pattern_match_failure_message": "A group name without backticks, quotes or backslashes."
+    },
+    "readers_group": {
+      "type": "string",
+      "default": "none",
+      "description": "Read-only group for the last schema in prod (none: no such group)",
+      "order": 3,
+      "pattern": "^[^`\\\"\\\\]+$",
+      "pattern_match_failure_message": "A group name without backticks, quotes or backslashes."
+    },
+    "include_staging": {
+      "type": "string",
+      "default": "no",
+      "enum": [
+        "yes",
+        "no"
+      ],
+      "description": "Whether the bundle has staging",
+      "order": 4,
+      "skip_prompt_if": {}
+    },
+    "setup_catalog": {
+      "type": "string",
+      "default": "yes",
+      "enum": [
+        "yes",
+        "no"
+      ],
+      "description": "Include the setup job",
+      "order": 5,
+      "skip_prompt_if": {}
+    }
+  }
+}

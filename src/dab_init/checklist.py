@@ -51,8 +51,17 @@ def checklist(answers: dict, *, git_done: bool, deps_done: bool) -> str:
         catalogs = f"the catalog {names[0]} exists"
     else:
         catalogs = f"the catalogs {', '.join(names[:-1])} and {names[-1]} exist"
+    if answers.get("setup_catalog") == "yes":
+        groups = [g for g in (answers.get("developers_group"), answers.get("readers_group")) if g and g != "none"]
+        steps.append("Let the deploy service principals create the catalogs: a metastore admin runs the GRANT CREATE "
+                     "CATALOG in docs/CICD_SETUP.md step 2. The first deploy then creates them")
+        steps.append(f"Create the account group{'s' if len(groups) != 1 else ''} {' and '.join(groups)}, "
+                     "and check who gets what in src/setup_catalog.py" if groups else
+                     "Check that the groups in src/setup_catalog.py exist at account level")
+    else:
+        steps.append(f"Check that {catalogs} and the deploy service principals have the grants in docs/CICD_SETUP.md "
+                     "step 2")
     steps += [
-        f"Check that {catalogs} and the deploy service principals have the grants in docs/CICD_SETUP.md step 2",
         ("Then run databricks bundle validate -t staging and databricks bundle validate -t prod" if staging else
          "Then run databricks bundle validate -t prod")
         + ", and check_bundle (the Copilot data-engineering agents) before the first prod deploy",

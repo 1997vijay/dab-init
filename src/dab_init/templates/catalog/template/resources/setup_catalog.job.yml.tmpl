@@ -1,0 +1,32 @@
+{{if eq .setup_catalog "no"}}{{skip "setup_catalog.job.yml"}}{{end -}}
+# Creates the target's catalog and schemas if they are missing, and gives each group the access listed for the target
+# in src/setup_catalog.py. A job rather than bundle resources, because a deploy fails on a catalog that already
+# exists, and cannot create one at all where the account uses Default Storage.
+# GitHub Actions deploys and runs it before the rest of the bundle. It is the one job that takes parameters: the
+# catalog and the environment have to be right even when dev and prod share a workspace.
+resources:
+  jobs:
+    setup_catalog:
+      name: ${bundle.name}_setup_catalog_${bundle.target}
+      description: Creates the catalog and schemas and applies the grants of this environment
+      tags:
+        team: data-engineering
+      max_concurrent_runs: 1
+      timeout_seconds: 900
+      # email_notifications:                       # a person's or team's address: a service principal has no mailbox
+      #   on_failure: [<your team's alert address>]
+      # Always serverless: classic compute cannot use a catalog in Default Storage.
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "5"
+      tasks:
+        - task_key: setup_catalog
+          environment_key: default
+          spark_python_task:
+            python_file: ../src/setup_catalog.py
+            parameters:
+              - --catalog
+              - ${var.catalog}
+              - --env
+              - ${bundle.target}

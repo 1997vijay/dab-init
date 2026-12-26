@@ -3,7 +3,8 @@
 # Preview:  databricks bundle plan -t dev
 # Deploy:   databricks bundle deploy -t dev        (your own copy; GitHub Actions deploys dev and prod as its
 #                                                  service principals: docs/CICD_SETUP.md)
-
+{{if eq .setup_catalog "yes"}}# Catalog:  databricks bundle run -t dev setup_catalog   (creates the catalog and schemas, applies the grants)
+{{end}}
 bundle:
   name: {{.project_name}}
   uuid: {{bundle_uuid}}
@@ -19,10 +20,10 @@ variables:
     description: Unity Catalog catalog for this target.
   secret_scope:
     description: Secret scope of this target (SCOPE in common/settings.py).
-  protect_data:
+{{if or (ne .setup_catalog "yes") (eq .include_pipeline "yes")}}  protect_data:
     description: When true, the schema cannot be destroyed by `bundle destroy`.
     default: true
-
+{{end}}
 targets:
   dev:
     mode: development                  # prefixes names with [dev <user>] (schemas: dev_<user>_), pauses schedules
@@ -35,8 +36,8 @@ targets:
     variables:
       catalog: {{.dev_catalog}}
       secret_scope: {{.project_name}}-dev
-      protect_data: false
-
+{{if or (ne .setup_catalog "yes") (eq .include_pipeline "yes")}}      protect_data: false
+{{end}}
 {{if eq .include_staging "yes"}}  # Set up like prod. GitHub Actions deploys it on every push to the staging branch, as the staging deploy
   # service principal (DATABRICKS_CLIENT_ID of the GitHub staging environment).
   staging:
@@ -48,7 +49,7 @@ targets:
       catalog: {{.staging_catalog}}
       secret_scope: {{.project_name}}-staging
     permissions:
-      - group_name: data-engineers       # your team's workspace group
+      - group_name: {{.developers_group}}   # your team's workspace group
         level: CAN_VIEW
       - service_principal_name: ${workspace.current_user.userName}   # the deployer; a person deploying fails
         level: CAN_MANAGE
@@ -64,7 +65,7 @@ targets:
       catalog: {{.prod_catalog}}
       secret_scope: {{.project_name}}-prod
     permissions:
-      - group_name: data-engineers       # your team's workspace group
+      - group_name: {{.developers_group}}   # your team's workspace group
         level: CAN_VIEW
       - service_principal_name: ${workspace.current_user.userName}   # the deployer; a person deploying fails
         level: CAN_MANAGE

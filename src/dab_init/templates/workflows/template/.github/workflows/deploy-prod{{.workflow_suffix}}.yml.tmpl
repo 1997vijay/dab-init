@@ -64,6 +64,12 @@ jobs:
 {{- end}}
       - uses: databricks/setup-cli@v1.23.0
       - run: databricks bundle validate -t prod
+{{- if eq .setup_catalog "yes"}}
+      - name: Create the catalog, schemas and grants       # first: the rest of the bundle needs them to deploy
+        run: |
+          databricks bundle deploy -t prod --select jobs.setup_catalog
+          databricks bundle run -t prod setup_catalog       # waits; a failed run fails the workflow
+{{- end}}
       - name: Plan
         run: databricks bundle plan -t prod -o json > plan.json
       - name: Show plan

@@ -24,6 +24,7 @@ Commands:
   dab-init new [OUTPUT_DIR]   create a bundle project (prompts like `databricks bundle init`)
   dab-init add workflows      add the GitHub Actions branch flow to an existing bundle
   dab-init add common         add common/ (logger, runtime, settings) to an existing project
+  dab-init add catalog        add the job that creates the catalog, schemas and grants per environment
   dab-init add job NAME       add a job (resource YAML + notebook or Python file) to an existing bundle
   dab-init add ai-gateway     add Unity AI Gateway provider and model services (OpenAI, Anthropic)
   dab-init add genie NAME     add a Genie agent the bundle creates, and tools/genie_sync.py
@@ -86,6 +87,17 @@ def check_model(value: str) -> str | None:
 
 def check_group(value: str) -> str | None:
     return None if value.strip() else "Give a group name."
+
+
+def check_principal(value: str) -> str | None:
+    return None if re.fullmatch(r"[^`\"\\]+", value) else "Give a group name without backticks, quotes or backslashes."
+
+
+def check_schemas(value: str) -> str | None:
+    names = [name.strip() for name in value.split(",")]
+    if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in names):
+        return "Give comma-separated names of letters, digits and underscores, for example raw,silver,gold."
+    return None if len({name.lower() for name in names}) == len(names) else "Name each schema once."
 
 
 def check_limit(value: str) -> str | None:
@@ -209,6 +221,10 @@ def _read_bundle(project: Path) -> dict | None:
         return None
 
 
+def _jobs(bundle: dict | None) -> dict:
+    return ((bundle or {}).get("resources") or {}).get("jobs") or {}
+
+
 def _bundle_name(bundle: dict | None, project: Path) -> str:
     raw = str(((bundle or {}).get("bundle") or {}).get("name") or project.name)
     name = re.sub(r"[^a-z0-9_]+", "_", raw.lower()).strip("_") or "bundle"
@@ -292,7 +308,8 @@ def _package(project: Path) -> str:
 
 WORKFLOW_ANSWERS = ("project_name", "dev_branch", "pr_checks", "ci_auth", "package_manager", "dev_host", "prod_host",
                     "dev_catalog", "prod_catalog", "working_directory", "workflow_suffix", "include_staging",
-                    "staging_host", "staging_catalog")
+                    "staging_host", "staging_catalog", "setup_catalog")
+SETUP_JOB = "setup_catalog"
 STAGING_QUESTION = "Deploy a staging workspace from the staging branch?"
 SIGN_IN_QUESTION = ("How do GitHub Actions sign in to Databricks? secret: an OAuth secret of each deploy service "
                     "principal, stored in GitHub; oidc: a federation policy, needs a Databricks account admin")
@@ -353,13 +370,14 @@ def cmd_add_workflows(project: Path, force: bool) -> int:
             working_directory, suffix = rel.as_posix(), f"-{name}"
     answers = {"project_name": name, "dev_branch": dev_branch, "pr_checks": pr_checks, "ci_auth": ci_auth,
                "package_manager": manager, "include_staging": include_staging, "staging_host": staging_host,
-               "staging_catalog": staging_catalog,
+               "staging_catalog": staging_catalog, "setup_catalog": "yes" if SETUP_JOB in _jobs(bundle) else "no",
                "dev_host": dev_host, "prod_host": prod_host, "dev_catalog": dev_catalog,
                "prod_catalog": prod_catalog, "working_directory": working_directory, "workflow_suffix": suffix}
     shown = [("dev workspace", dev_host), ("prod workspace", prod_host), ("dev catalog", dev_catalog),
              ("prod catalog", prod_catalog), ("package manager", manager), ("dev branch", dev_branch),
              ("pull request checks", pr_checks), ("GitHub sign-in", ci_auth),
-             ("staging", f"{staging_host}, catalog {staging_catalog}" if include_staging == "yes" else "no")]
+             ("staging", f"{staging_host}, catalog {staging_catalog}" if include_staging == "yes" else "no"),
+             (f"run {SETUP_JOB} first", answers["setup_catalog"])]
     with _Rendered("workflows", {key: answers[key] for key in WORKFLOW_ANSWERS}) as out:
         pairs = _workflow_pairs(out, project, root)
         if not confirm_write(_planned(pairs, force), shown):
@@ -496,6 +514,58 @@ def _settings_targets(bundle: dict | None, bundle_name: str) -> list[tuple[str, 
         found.append((name, {"catalog": value("catalog", "<{target}-catalog>"), "schema": schema,
                              "secret_scope": value("secret_scope", bundle_name + "-{target}")}))
     return found
+
+
+# -- add catalog -----------------------------------------------------------------------------------------------
+
+def cmd_add_catalog(project: Path, force: bool) -> int:
+    project = Path(project).resolve()
+    if proj.bundle_file(project) is None:
+        print(f"No databricks.yml in {project}: add catalog works on a bundle. Pass --project <bundle folder>.",
+              file=sys.stderr)
+        return 2
+    bundle = _read_bundle(project)
+    targets = (bundle or {}).get("targets") or {}
+    schemas = ask_valid("Schemas to create (comma-separated)", "raw,silver,gold", check_schemas)
+    schemas = ",".join(name.strip() for name in schemas.split(","))
+    developers = ask_valid("Your team's group: full use of dev, read-only in prod", "data-engineers", check_principal)
+    readers = ask_valid("Read-only group for the last schema in prod (none: no such group)", "none", check_principal)
+    answers = {"schemas": schemas, "developers_group": developers, "readers_group": readers,
+               "include_staging": "yes" if "staging" in targets else "no", "setup_catalog": "yes"}
+    with _Rendered("catalog", answers) as out:
+        pairs = [(out, project)]
+        if not confirm_write(_planned(pairs, force), [("schemas", schemas), ("team's group", developers),
+                                                      ("read-only group", readers)]):
+            return 0
+        report = _place(pairs, force)
+    _print_report(report)
+    _print_missing_variables(bundle, ["catalog"], _bundle_name(bundle, project))
+    _catalog_notes(project, bundle, schemas.split(","), targets)
+    return 0
+
+
+def _catalog_notes(project: Path, bundle: dict | None, schemas: list[str], targets: dict) -> None:
+    """What is left to do after add catalog: overlaps with the bundle, workflows, access, and how to run it."""
+    resources = (bundle or {}).get("resources") or {}
+    clashes = [f"catalogs.{key}" for key in resources.get("catalogs") or {}]
+    clashes += [f"schemas.{key}" for key, schema in (resources.get("schemas") or {}).items()
+                if isinstance(schema, dict) and schema.get("name") in schemas]
+    if clashes:
+        print(f"\nThe bundle also creates {', '.join(clashes)}. Remove it from resources/ (or from SCHEMAS): a deploy "
+              "fails on a catalog or schema that already exists.")
+    others = [name for name in targets if name not in ("dev", "staging", "prod")]
+    if others:
+        print(f"\nGRANTS in src/setup_catalog.py has no entry for the target {', '.join(others)}: add one, or the job "
+              "fails there.")
+    folder = (proj.git_root(project) or project) / ".github" / "workflows"
+    flows = [f for f in folder.glob("deploy-*.yml") if "databricks bundle deploy" in f.read_text(encoding="utf-8")]
+    if any(SETUP_JOB not in f.read_text(encoding="utf-8") for f in flows):
+        print("\nThe deploy workflows don't run it yet: dab-init add workflows --force adds it before each deploy.")
+    print("\nWho can do what is in _DEV_GRANTS and _PROD_GRANTS, at the top of src/setup_catalog.py. The groups must "
+          "exist at account level.\nWhoever runs the job first owns the catalog, so let GitHub Actions do it. Its service "
+          "principal needs, once:\n  GRANT CREATE CATALOG ON METASTORE TO `<deploy-sp-application-id>`;\n"
+          "Try it: databricks bundle deploy -t dev --select jobs.setup_catalog, then databricks bundle run -t dev "
+          "setup_catalog")
 
 
 # -- add job ---------------------------------------------------------------------------------------------------
@@ -980,6 +1050,7 @@ def build_parser() -> argparse.ArgumentParser:
     assets = add.add_subparsers(dest="asset")
     for name, text in (("workflows", "GitHub Actions branch flow and docs/CICD_SETUP.md"),
                        ("common", "src/<package>/common/ and its tests"),
+                       ("catalog", "the job that creates the catalog, schemas and grants: src/setup_catalog.py"),
                        ("job", "a job: resources/NAME.job.yml and src/NAME.py"),
                        ("ai-gateway", "Unity AI Gateway provider and model services: resources/ai_gateway.yml"),
                        ("genie", "a Genie agent the bundle creates: resources/NAME.genie.yml, tools/genie_sync.py")):
@@ -1017,6 +1088,8 @@ def main(argv: list[str] | None = None) -> int:
                 return cmd_add_workflows(project, args.force)
             if args.asset == "common":
                 return cmd_add_common(project, args.force)
+            if args.asset == "catalog":
+                return cmd_add_catalog(project, args.force)
             if args.asset == "ai-gateway":
                 return cmd_add_ai_gateway(project, args.force)
             if args.asset == "genie":

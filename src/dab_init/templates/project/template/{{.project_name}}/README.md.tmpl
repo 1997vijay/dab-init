@@ -17,7 +17,7 @@ A Databricks bundle project created by dab-init: {{if eq .include_job "yes"}}a j
    Databricks through Databricks Connect; `tests/common` runs offline.
 4. Deploy your dev copy: `databricks bundle deploy -t dev`.{{if eq .include_job "yes"}} Run the job: `databricks bundle run -t dev {{.job_name}}`.{{end}}{{if eq .include_pipeline "yes"}}
    Run the pipeline: `databricks bundle run -t dev {{.project_name}}_etl`.{{end}}{{if and (eq .include_job "no") (eq .include_pipeline "no")}} Add a job first: `dab-init add job <name>`.{{end}}
-   Development mode prefixes everything with `[dev <you>]` (schemas: `dev_<you>_`) and pauses schedules.
+   Development mode prefixes everything with `[dev <you>]`{{if or (ne .setup_catalog "yes") (eq .include_pipeline "yes")}} (schemas: `dev_<you>_`){{end}} and pauses schedules.
 5. Merges to `{{.dev_branch}}` deploy dev as the dev deploy service principal (its own copy: `[dev <sp-name>]`
    names);{{if eq .include_staging "yes"}} merges to `staging` deploy the staging workspace the way prod is deployed;{{end}} merges to `main`
    deploy prod. All only from GitHub Actions. The one-time setup (service principals, {{if eq .ci_auth "oidc"}}federation policies{{else}}their OAuth secrets{{end}}, GitHub
@@ -26,8 +26,9 @@ A Databricks bundle project created by dab-init: {{if eq .include_job "yes"}}a j
 ## Layout
 
 - `databricks.yml`: bundle settings, variables, the dev{{if eq .include_staging "yes"}}, staging{{end}} and prod targets
-- `resources/`: the schema{{if eq .include_job "yes"}}, the job{{end}}{{if eq .include_pipeline "yes"}}, the pipeline{{end}}
-- `src/{{.package_name}}/common/`: `Settings` (each target's catalog, schema, secrets), `DBRXLogger`,
+- `resources/`: {{if eq .setup_catalog "yes"}}the catalog setup job{{if eq .include_pipeline "yes"}}, the schema{{end}}{{else}}the schema{{end}}{{if eq .include_job "yes"}}, the job{{end}}{{if eq .include_pipeline "yes"}}, the pipeline{{end}}
+{{if eq .setup_catalog "yes"}}- `src/setup_catalog.py`: creates the catalog and schemas, and who can do what in each environment
+{{end}}- `src/{{.package_name}}/common/`: `Settings` (each target's catalog, schema, secrets), `DBRXLogger`,
   `get_spark` / `get_dbutils`
 {{- if eq .include_job "yes"}}
 - `src/{{.job_name}}.py`: the job's {{if eq .task_type "notebook"}}notebook{{else}}Python file{{end}}
@@ -39,7 +40,20 @@ A Databricks bundle project created by dab-init: {{if eq .include_job "yes"}}a j
 - `fixtures/`: test data for the `load_fixture` fixture
 - `.github/workflows/`: deploy-dev, deploy-prod{{if eq .pr_checks "yes"}}, pr-checks{{end}}
 
-## Settings and secrets
+{{if eq .setup_catalog "yes"}}## Catalog, schemas and access
+
+The `setup_catalog` job creates the target's catalog and the schemas in `SCHEMAS`, then applies the target's grants.
+GitHub Actions runs it before every deploy. Both lists are at the top of `src/setup_catalog.py`:
+
+```python
+_DEV_GRANTS = {"catalog": {"{{.developers_group}}": ["ALL PRIVILEGES"]}, "schemas": {}}
+_PROD_GRANTS = {"catalog": {"{{.developers_group}}": ["USE CATALOG", "USE SCHEMA", "SELECT", "READ VOLUME"]}, "schemas": {}}
+```
+
+`"catalog"` covers every schema and table; `"schemas"` gives a group access to one schema. The lists are exact: take a
+privilege off and the next run revokes it. Groups that are not named are left alone.
+
+{{end}}## Settings and secrets
 
 Dev's and prod's catalog and secret scope are in `_DEV_CONFIG` and `_PROD_CONFIG`, at the top of
 `src/{{.package_name}}/common/settings.py`. `Settings(spark)` picks one from the workspace URL (`_WORKSPACE_MAP`),

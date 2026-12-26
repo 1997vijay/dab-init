@@ -80,7 +80,8 @@ def test_project_bundle_validates_and_follows_the_house_rules(render, bundle_sch
     assert cfg["targets"]["dev"]["mode"] == "development" and cfg["bundle"]["engine"] == "direct"
     assert cfg["targets"]["dev"]["workspace"]["host"] == "https://dev.example.com"
     assert prod["workspace"]["host"] == "https://prod.example.com"
-    assert cfg["resources"]["schemas"]["orders_feed"]["lifecycle"]["prevent_destroy"] == "${var.protect_data}"
+    if combo["include_pipeline"] == "yes":      # otherwise the setup_catalog job creates the schemas
+        assert cfg["resources"]["schemas"]["orders_feed"]["lifecycle"]["prevent_destroy"] == "${var.protect_data}"
     agents = (p / "AGENTS.md").read_text(encoding="utf-8")
     assert "databricks-core" not in agents and "aitools install" not in agents
 
@@ -152,13 +153,15 @@ def test_project_variables_are_only_the_per_target_values(render, combo):
     # Only values that differ per target are variables; the rest is written where it is used.
     p = render("project", {"project_name": "orders_feed", **HOSTS, **combo}) / "orders_feed"
     declared = set(load_yaml(p / "databricks.yml")["variables"])
-    assert declared == {"catalog", "secret_scope", "protect_data"}
+    pipeline = combo["include_pipeline"] == "yes"
+    assert declared == {"catalog", "secret_scope"} | ({"protect_data"} if pipeline else set())
     used = set()
     for f in (x for x in p.rglob("*") if x.is_file() and x.suffix in (".yml", ".py", ".md", ".json", ".toml")):
         used |= set(re.findall(r"\$\{var\.(\w+)", f.read_text(encoding="utf-8")))
     assert used <= declared, used - declared
     cfg = _merged_bundle(p)
-    assert cfg["resources"]["schemas"]["orders_feed"]["name"] == "orders_feed"
+    if pipeline:
+        assert cfg["resources"]["schemas"]["orders_feed"]["name"] == "orders_feed"
     for job in (cfg["resources"].get("jobs") or {}).values():
         assert "email_notifications" not in job
 
@@ -282,7 +285,7 @@ def test_staging_branch_deploys_the_staging_workspace_like_prod(render, bundle_s
     assert r.returncode == 0, r.stdout + r.stderr
 
     doc = (p / "docs" / "CICD_SETUP.md").read_text(encoding="utf-8")
-    for needle in ("deploy-staging.yml", "repos/OWNER/REPO/environments/staging", "ON CATALOG rag_staging",
+    for needle in ("deploy-staging.yml", "repos/OWNER/REPO/environments/staging", "ON METASTORE TO `<staging-deploy-sp-application-id>`",
                    "orders_feed-staging", "--env staging", "sp-orders_feed-deploy-staging"):
         assert needle in doc, needle
     assert json.loads((p / ".dab-init.json").read_text(encoding="utf-8"))["answers"]["include_staging"] == "yes"

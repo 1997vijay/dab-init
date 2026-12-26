@@ -62,6 +62,12 @@ jobs:
 {{- end}}
       - uses: databricks/setup-cli@v1.23.0
       - run: databricks bundle validate -t dev
+{{- if eq .setup_catalog "yes"}}
+      - name: Create the catalog, schemas and grants       # first: the rest of the bundle needs them to deploy
+        run: |
+          databricks bundle deploy -t dev --select jobs.setup_catalog --auto-approve
+          databricks bundle run -t dev setup_catalog       # waits; a failed run fails the workflow
+{{- end}}
       - run: databricks bundle deploy -t dev --auto-approve   # dev is disposable; prod is not
       - name: Smoke run
         if: env.SMOKE_JOB != ''

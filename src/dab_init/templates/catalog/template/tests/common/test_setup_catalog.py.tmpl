@@ -1,0 +1,151 @@
+{{if eq .setup_catalog "no"}}{{skip "test_setup_catalog.py"}}{{end -}}
+"""setup_catalog: what it creates, the access each environment gets, and how it fails. Runs offline."""
+
+import re
+
+import pytest
+
+import setup_catalog
+from setup_catalog import CatalogSetup, CatalogSetupError
+
+READ = ["USE CATALOG", "USE SCHEMA", "SELECT"]
+GRANTS = {
+    "dev": {"catalog": {"engineers": ["ALL PRIVILEGES"]}, "schemas": {}},
+    "prod": {"catalog": {"engineers": READ, "readers": ["USE CATALOG"]},
+             "schemas": {"gold": {"readers": ["USE SCHEMA", "SELECT"]}}},
+}
+
+
+class FakeSpark:
+    """Just enough of a SparkSession: records every statement and answers the SHOW ones.
+
+    Args:
+        catalogs, schemas: Names that already exist.
+        held: What a group already has, as {(kind, group): [privileges]}.
+        errors: {text in the statement: error message to raise}.
+    """
+
+    def __init__(self, catalogs=(), schemas=(), held=None, errors=None):
+        self.catalogs, self.schemas, self.held, self.errors = catalogs, schemas, held or {}, errors or {}
+        self.ran = []
+
+    def sql(self, statement):
+        self.ran.append(statement)
+        for text, message in self.errors.items():
+            if text in statement:
+                raise RuntimeError(message)
+        rows = []
+        if statement.startswith("SHOW CATALOGS"):
+            rows = [(name,) for name in self.catalogs]
+        elif statement.startswith("SHOW SCHEMAS"):
+            rows = [(name,) for name in self.schemas]
+        elif statement.startswith("SHOW GRANTS"):
+            group, kind = re.match(r"SHOW GRANTS `(.+?)` ON (\w+)", statement).groups()
+            # A schema also lists what the group has on its catalog.
+            kinds = ("CATALOG", "SCHEMA") if kind == "SCHEMA" else ("CATALOG",)
+            rows = [(group, privilege, k, "name") for k in kinds for privilege in self.held.get((k, group), [])]
+        return _Result(rows)
+
+    def changes(self):
+        """The statements that change something, in order."""
+        return [statement for statement in self.ran if not statement.startswith("SHOW")]
+
+
+class _Result:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def collect(self):
+        return self._rows
+
+
+def _run(spark, env="dev", schemas=("raw", "gold"), grants=None):
+    CatalogSetup(spark, "sales", env, schemas=schemas, grants=grants or GRANTS).run()
+    return spark.changes()
+
+
+@pytest.mark.parametrize("env", sorted(setup_catalog.GRANTS))
+def test_this_projects_schemas_and_grants_are_valid(env):
+    CatalogSetup(FakeSpark(), "sales", env)              # checks SCHEMAS and GRANTS; raises when they are wrong
+
+
+def test_the_first_run_creates_the_catalog_the_schemas_and_the_grants():
+    assert _run(FakeSpark()) == ["CREATE CATALOG IF NOT EXISTS `sales`",
+                                 "CREATE SCHEMA IF NOT EXISTS `sales`.`raw`",
+                                 "CREATE SCHEMA IF NOT EXISTS `sales`.`gold`",
+                                 "GRANT ALL PRIVILEGES ON CATALOG `sales` TO `engineers`"]
+
+
+def test_running_again_changes_nothing():
+    # Databricks also lists the single privileges that ALL PRIVILEGES covers.
+    spark = FakeSpark(["sales"], ["raw", "gold"], {("CATALOG", "engineers"): ["ALL PRIVILEGES", "SELECT", "MODIFY"]})
+    assert _run(spark) == []
+
+
+def test_each_environment_gets_its_own_access():
+    ready = {"catalogs": ["sales"], "schemas": ["raw", "gold"]}
+    assert _run(FakeSpark(**ready), "dev") == ["GRANT ALL PRIVILEGES ON CATALOG `sales` TO `engineers`"]
+    assert _run(FakeSpark(**ready), "prod") == [
+        "GRANT USE CATALOG, USE SCHEMA, SELECT ON CATALOG `sales` TO `engineers`",
+        "GRANT USE CATALOG ON CATALOG `sales` TO `readers`",
+        "GRANT USE SCHEMA, SELECT ON SCHEMA `sales`.`gold` TO `readers`"]
+
+
+def test_a_privilege_that_is_no_longer_listed_is_revoked_first():
+    # Revoking ALL PRIVILEGES also removes what it covers, so the grant has to come after it.
+    held = {("CATALOG", "engineers"): ["ALL PRIVILEGES", "SELECT", "MANAGE"]}
+    grants = {"prod": {"catalog": {"engineers": READ}, "schemas": {}}}
+    assert _run(FakeSpark(["sales"], ["raw", "gold"], held), "prod", grants=grants) == [
+        "REVOKE ALL PRIVILEGES ON CATALOG `sales` FROM `engineers`",
+        "REVOKE MANAGE ON CATALOG `sales` FROM `engineers`",
+        "GRANT USE CATALOG, USE SCHEMA, SELECT ON CATALOG `sales` TO `engineers`"]
+
+
+def test_an_empty_list_takes_every_privilege_away():
+    spark = FakeSpark(["sales"], ["raw", "gold"], {("CATALOG", "old"): ["USE CATALOG", "SELECT"]})
+    grants = {"dev": {"catalog": {"old": []}, "schemas": {}}}
+    assert _run(spark, grants=grants) == ["REVOKE SELECT, USE CATALOG ON CATALOG `sales` FROM `old`"]
+
+
+def test_access_inherited_from_the_catalog_is_not_revoked_on_a_schema():
+    spark = FakeSpark(["sales"], ["raw", "gold"], {("CATALOG", "readers"): ["USE CATALOG"],
+                                                   ("SCHEMA", "readers"): ["USE SCHEMA", "SELECT"]})
+    grants = {"prod": {"catalog": {"readers": ["USE CATALOG"]}, "schemas": GRANTS["prod"]["schemas"]}}
+    assert _run(spark, "prod", grants=grants) == []
+
+
+def test_one_missing_group_does_not_stop_the_others_but_fails_the_run():
+    spark = FakeSpark(["sales"], ["raw", "gold"], errors={"`engineers`": "Could not find principal with name engineers"})
+    with pytest.raises(CatalogSetupError, match="engineers") as error:
+        _run(spark, "prod")
+    assert "account" in str(error.value)                 # says how to fix it
+    assert "GRANT USE SCHEMA, SELECT ON SCHEMA `sales`.`gold` TO `readers`" in spark.changes()
+
+
+def test_when_the_catalog_cannot_be_created_nothing_else_is_tried():
+    spark = FakeSpark(errors={"CREATE CATALOG": "PERMISSION_DENIED: User does not have CREATE CATALOG on Metastore"})
+    with pytest.raises(CatalogSetupError, match="CREATE CATALOG ON METASTORE"):
+        _run(spark)
+    assert spark.changes() == ["CREATE CATALOG IF NOT EXISTS `sales`"]
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ({"env": "qa"}, "dev, prod"),
+    ({"catalog": "sales`; DROP"}, "catalog"),
+    ({"schemas": []}, "SCHEMAS"),
+    ({"grants": {"dev": {"catalog": {}, "schemas": {"golden": {"readers": READ}}}}}, "golden"),
+    ({"grants": {"dev": {"catalogs": {}}}}, "catalogs"),
+    ({"grants": {"dev": {"catalog": {"readers": "SELECT"}}}}, "list"),
+])
+def test_mistakes_in_the_configuration_are_found_before_any_sql_runs(change, message):
+    spark = FakeSpark()
+    with pytest.raises(CatalogSetupError, match=message):
+        CatalogSetup(**{"spark": spark, "catalog": "sales", "env": "dev", "schemas": ["raw", "gold"],
+                        "grants": GRANTS, **change})
+    assert spark.ran == []
+
+
+def test_it_only_ever_creates_grants_and_revokes():
+    held = {("CATALOG", "engineers"): ["ALL PRIVILEGES", "MANAGE"]}
+    for env in GRANTS:
+        assert {statement.split()[0] for statement in _run(FakeSpark(held=held), env)} <= {"CREATE", "GRANT", "REVOKE"}

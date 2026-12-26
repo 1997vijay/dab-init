@@ -1,0 +1,322 @@
+{{if eq .setup_catalog "no"}}{{skip "setup_catalog.py"}}{{end -}}
+{{- $schemas := (regexp " *, *").Split .schemas -1 -}}
+{{- $last := "" -}}
+{{- range $schemas}}{{$last = .}}{{end -}}
+{{- /* One group for both: list it once, with the team's access. */ -}}
+{{- $readers := .readers_group -}}
+{{- if eq $readers .developers_group}}{{$readers = "none"}}{{end -}}
+"""Create one environment's catalog and schemas, and give each group exactly the access listed below.
+
+The setup_catalog job (resources/setup_catalog.job.yml) runs this file. GitHub Actions deploys and runs that job
+before the rest of the bundle, so everything else finds its catalog and schemas ready. By hand:
+
+    databricks bundle deploy -t dev --select jobs.setup_catalog
+    databricks bundle run -t dev setup_catalog
+
+To add a schema, add it to SCHEMAS. To change who can do what, edit the environment's grants. It is safe to run
+again and again: what exists is left as it is, and it never drops a catalog, a schema or a table.
+
+It imports nothing from the project, because it runs before anything else does.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import re
+import sys
+from typing import Dict, List, Optional, Sequence
+
+# ---------------------------------------------------------------------------
+# What to create, in every environment's catalog
+# ---------------------------------------------------------------------------
+
+SCHEMAS: List[str] = [{{range $i, $s := $schemas}}{{if $i}}, {{end}}"{{$s}}"{{end}}]
+
+# ---------------------------------------------------------------------------
+# Who can do what, per environment
+# ---------------------------------------------------------------------------
+# "catalog": {group: [privileges]} on the whole catalog, so on every schema and table in it, now and later.
+# "schemas": {schema: {group: [privileges]}} on that schema only. The group also needs USE CATALOG on the catalog.
+#
+# The lists are exact for the groups named here. Take a privilege off a list and the next run revokes it; an empty
+# list [] takes everything away. Groups that are not named here are left alone.
+#
+# ALL PRIVILEGES is full use of the data: read, write, create. It does not include MANAGE, which lets a group change
+# grants and drop the catalog, and which gives no read access by itself. Keep MANAGE off these lists.
+
+_DEV_GRANTS: Dict[str, dict] = {
+    "catalog": {
+        "{{.developers_group}}": ["ALL PRIVILEGES"],
+    },
+    "schemas": {},
+}
+{{if eq .include_staging "yes"}}
+_STAGING_GRANTS: Dict[str, dict] = {
+    "catalog": {
+        "{{.developers_group}}": ["USE CATALOG", "USE SCHEMA", "SELECT", "READ VOLUME"],
+{{- if ne $readers "none"}}
+        "{{$readers}}": ["USE CATALOG"],
+{{- end}}
+    },
+{{- if ne $readers "none"}}
+    "schemas": {
+        "{{$last}}": {"{{$readers}}": ["USE SCHEMA", "SELECT"]},
+    },
+{{- else}}
+    "schemas": {},
+{{- end}}
+}
+{{end}}
+_PROD_GRANTS: Dict[str, dict] = {
+    "catalog": {
+        # Read-only: only the jobs, which run as the deploy service principal, write to prod.
+        "{{.developers_group}}": ["USE CATALOG", "USE SCHEMA", "SELECT", "READ VOLUME"],
+{{- if ne $readers "none"}}
+        "{{$readers}}": ["USE CATALOG"],
+{{- end}}
+    },
+{{- if ne $readers "none"}}
+    "schemas": {
+        "{{$last}}": {"{{$readers}}": ["USE SCHEMA", "SELECT"]},
+    },
+{{- else}}
+    # For example, a group that reads only {{$last}} (it also needs USE CATALOG in "catalog" above):
+    # "schemas": {"{{$last}}": {"analysts": ["USE SCHEMA", "SELECT"]}},
+    "schemas": {},
+{{- end}}
+}
+
+# The keys are the bundle's targets: the job passes its own as --env.
+GRANTS: Dict[str, Dict[str, dict]] = {
+    "dev": _DEV_GRANTS,
+{{- if eq .include_staging "yes"}}
+    "staging": _STAGING_GRANTS,
+{{- end}}
+    "prod": _PROD_GRANTS,
+}
+
+
+# ---------------------------------------------------------------------------
+# The setup
+# ---------------------------------------------------------------------------
+
+_ALL = "ALL PRIVILEGES"
+# What ALL PRIVILEGES does not cover, so it is granted and revoked on its own.
+_NOT_IN_ALL = {"MANAGE", "EXTERNAL USE SCHEMA", "EXTERNAL USE LOCATION", "READ METADATA"}
+_NAME = re.compile(r"[A-Za-z0-9_-]+")
+
+logger = logging.getLogger("setup_catalog")
+
+
+class CatalogSetupError(Exception):
+    """The setup could not finish. The message says what failed and, for known causes, how to fix it."""
+
+
+class CatalogSetup:
+    """Creates one environment's catalog and schemas and applies its grants.
+
+    ``run()`` does the three steps in order. The catalog and the schemas have to succeed before anything else is
+    tried. The grants are independent, so one that fails (a group that does not exist, say) does not stop the
+    others: all of them are tried, then the run fails with the full list.
+
+    Args:
+        spark: The SparkSession that runs the SQL.
+        catalog: Name of the environment's catalog.
+        env: Whose grants to apply: a key of ``grants``.
+        schemas: Schemas to create; SCHEMAS when left out.
+        grants: Grants per environment; GRANTS when left out.
+
+    Raises:
+        CatalogSetupError: The configuration has a mistake. It is checked here, before any SQL runs.
+
+    Example:
+        >>> CatalogSetup(spark, catalog="sales_dev", env="dev").run()
+    """
+
+    def __init__(self, spark, catalog: str, env: str, schemas: Optional[Sequence[str]] = None,
+                 grants: Optional[Dict[str, Dict[str, dict]]] = None):
+        self.spark = spark
+        self.catalog = catalog
+        self.env = env
+        self.schemas = list(SCHEMAS if schemas is None else schemas)
+        self.grants = self._checked_grants(GRANTS if grants is None else grants)
+
+    def run(self) -> None:
+        """Create the catalog and the schemas, then apply the grants.
+
+        Raises:
+            CatalogSetupError: A step failed. The job run fails with it, and so does the GitHub workflow.
+        """
+        logger.info(f"Setting up catalog '{self.catalog}' for '{self.env}'.")
+        self.create_catalog()
+        self.create_schemas()
+        self.apply_grants()
+        logger.info(f"Catalog '{self.catalog}' is ready: schemas {', '.join(self.schemas)}.")
+
+    def create_catalog(self) -> None:
+        """Create the catalog unless it exists. Whoever runs this first owns it."""
+        # Look first: with a catalog that an admin made, the setup then needs no CREATE CATALOG privilege.
+        found = self._sql(f"SHOW CATALOGS LIKE '{self.catalog}'", "list the catalogs")
+        if self.catalog.lower() in {row[0].lower() for row in found}:
+            logger.info(f"Catalog '{self.catalog}' exists.")
+            return
+        self._sql(f"CREATE CATALOG IF NOT EXISTS `{self.catalog}`", f"create catalog '{self.catalog}'",
+                  needs="GRANT CREATE CATALOG ON METASTORE, from a metastore admin")
+        logger.info(f"Created catalog '{self.catalog}'.")
+
+    def create_schemas(self) -> None:
+        """Create the schemas that do not exist yet."""
+        needs = f"USE CATALOG and CREATE SCHEMA on catalog '{self.catalog}'"
+        rows = self._sql(f"SHOW SCHEMAS IN `{self.catalog}`", f"list the schemas of '{self.catalog}'", needs)
+        existing = {row[0].lower() for row in rows}
+        for schema in self.schemas:
+            if schema.lower() in existing:
+                logger.info(f"Schema '{schema}' exists.")
+                continue
+            self._sql(f"CREATE SCHEMA IF NOT EXISTS `{self.catalog}`.`{schema}`", f"create schema '{schema}'", needs)
+            logger.info(f"Created schema '{schema}'.")
+
+    def apply_grants(self) -> None:
+        """Bring every group named for this environment to exactly the access listed for it.
+
+        Raises:
+            CatalogSetupError: One or more grants failed; the others were applied.
+        """
+        # (kind, name in SQL, {group: [privileges]}): the catalog first, then each schema.
+        targets = [("CATALOG", f"`{self.catalog}`", self.grants["catalog"])]
+        targets += [("SCHEMA", f"`{self.catalog}`.`{schema}`", groups)
+                    for schema, groups in self.grants["schemas"].items()]
+        failures: List[str] = []
+        for kind, name, groups in targets:
+            for group, privileges in groups.items():
+                try:
+                    self._sync(kind, name, group, privileges)
+                except CatalogSetupError as exc:
+                    logger.error(str(exc))
+                    failures.append(str(exc))
+        if failures:
+            raise CatalogSetupError(f"{len(failures)} grant(s) failed for '{self.env}':\n- " + "\n- ".join(failures))
+
+    def _sync(self, kind: str, name: str, group: str, wanted: List[str]) -> None:
+        """Revoke what ``group`` has on one catalog or schema and should not, then grant what it misses."""
+        needs = f"ownership of catalog '{self.catalog}' or MANAGE on it"
+        rows = self._sql(f"SHOW GRANTS `{group}` ON {kind} {name}", f"read what '{group}' can do on {name}", needs)
+        # Columns: principal, action, object type, object. A schema also lists what the group has on its catalog,
+        # which is not ours to change here.
+        has = {row[1].upper().replace("_", " ") for row in rows if str(row[2]).upper() == kind}
+
+        extra = has - set(wanted)
+        if _ALL in wanted:
+            extra &= _NOT_IN_ALL          # the rest is covered by ALL PRIVILEGES, not granted besides it
+        missing = [privilege for privilege in wanted if privilege not in has]
+        if not extra and not missing:
+            logger.info(f"'{group}' already has its access on {name}.")
+            return
+
+        # Revoke first: revoking ALL PRIVILEGES also removes the single privileges it covers, so anything granted
+        # before it would be lost, and the whole list has to be granted again after it.
+        if _ALL in extra:
+            self._sql(f"REVOKE {_ALL} ON {kind} {name} FROM `{group}`", f"revoke {_ALL} from '{group}'", needs)
+            logger.info(f"Revoked {_ALL} on {name} from '{group}'.")
+            extra &= _NOT_IN_ALL
+            missing = wanted
+        if extra:
+            listed = ", ".join(sorted(extra))
+            self._sql(f"REVOKE {listed} ON {kind} {name} FROM `{group}`", f"revoke {listed} from '{group}'", needs)
+            logger.info(f"Revoked {listed} on {name} from '{group}'.")
+        # ALL PRIVILEGES cannot share a statement with other privileges.
+        for listed in filter(None, [_ALL if _ALL in missing else "", ", ".join(p for p in missing if p != _ALL)]):
+            self._sql(f"GRANT {listed} ON {kind} {name} TO `{group}`", f"grant {listed} to '{group}'", needs)
+            logger.info(f"Granted {listed} on {name} to '{group}'.")
+
+    def _checked_grants(self, grants: Dict[str, Dict[str, dict]]) -> Dict[str, dict]:
+        """This environment's grants with privileges in upper case, after checking everything SQL is built from."""
+        if not _NAME.fullmatch(self.catalog or ""):
+            raise CatalogSetupError(f"'{self.catalog}' is not a catalog name: use letters, digits, _ and -.")
+        if not self.schemas or not all(_NAME.fullmatch(schema) for schema in self.schemas):
+            raise CatalogSetupError(f"SCHEMAS needs one or more names of letters, digits, _ and -: {self.schemas}")
+        if self.env not in grants:
+            raise CatalogSetupError(f"GRANTS has no entry for '{self.env}'. It has: {', '.join(grants)}.")
+
+        mine = grants[self.env]
+        unknown = set(mine) - {"catalog", "schemas"}
+        if unknown:
+            raise CatalogSetupError(f"GRANTS['{self.env}'] has {sorted(unknown)}; only 'catalog' and 'schemas' count.")
+        checked = {"catalog": self._checked_groups(mine.get("catalog", {})), "schemas": {}}
+        for schema, groups in mine.get("schemas", {}).items():
+            if schema not in self.schemas:
+                raise CatalogSetupError(f"GRANTS['{self.env}'] names schema '{schema}', which is not in SCHEMAS.")
+            checked["schemas"][schema] = self._checked_groups(groups)
+        return checked
+
+    def _checked_groups(self, groups: Dict[str, List[str]]) -> Dict[str, List[str]]:
+        """{group: [privileges]} with privileges as Databricks spells them, or an error naming the mistake."""
+        checked = {}
+        for group, privileges in groups.items():
+            if not group or "`" in group:
+                raise CatalogSetupError(f"GRANTS['{self.env}'] has a group name Databricks cannot use: '{group}'.")
+            if isinstance(privileges, str):
+                raise CatalogSetupError(f"GRANTS['{self.env}'], '{group}': give a list, for example [\"SELECT\"].")
+            names = [str(privilege).strip().upper().replace("_", " ") for privilege in privileges]
+            wrong = [name for name in names if not re.fullmatch(r"[A-Z ]+", name)]
+            if wrong:
+                raise CatalogSetupError(f"GRANTS['{self.env}'], '{group}': not a privilege: {', '.join(wrong)}.")
+            checked[group] = list(dict.fromkeys(names))
+        return checked
+
+    def _sql(self, statement: str, doing: str, needs: str = "") -> list:
+        """Run one statement and return its rows.
+
+        All SQL goes through here, so every failure reads the same way: what the setup was doing, what Databricks
+        answered, and how to fix it when the cause is a known one.
+
+        Args:
+            statement: The SQL to run.
+            doing: The step in words, for the error message.
+            needs: The access this step needs, shown when Databricks refuses it.
+
+        Raises:
+            CatalogSetupError: The statement failed.
+        """
+        try:
+            return self.spark.sql(statement).collect()
+        except Exception as exc:          # Spark has many error classes; the original stays attached as the cause
+            raise CatalogSetupError(f"Could not {doing}: {self._explain(exc, needs)}") from exc
+
+    @staticmethod
+    def _explain(exc: Exception, needs: str) -> str:
+        """The first line of Databricks' answer, plus the fix when the cause is a known one."""
+        answer = (str(exc).strip() or type(exc).__name__).splitlines()[0]
+        text = answer.lower()
+        if "storage root" in text:
+            return (f"{answer} Fix: this account uses Default Storage, where a catalog can only be created from "
+                    "serverless compute in a serverless workspace.")
+        if "principal" in text and ("not find" in text or "not exist" in text):
+            return f"{answer} Fix: create the group at account level and add it to this workspace, or correct its name."
+        if needs and any(sign in text for sign in ("permission_denied", "does not have", "insufficient")):
+            return f"{answer} Fix: the identity that runs this job needs {needs}."
+        return answer
+
+
+def main() -> None:
+    """Read the catalog and the environment the job passes, and run the setup."""
+    parser = argparse.ArgumentParser(description="Create an environment's catalog and schemas and apply its grants.")
+    parser.add_argument("--catalog", required=True, help="the target's catalog (${var.catalog})")
+    parser.add_argument("--env", required=True, help="whose grants to apply: the bundle target")
+    args = parser.parse_args()
+
+    # Only this logger prints, to the job's output: raising the level for all of Python would add Spark's own noise.
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
+    logger.handlers = [handler]
+    logger.propagate = False
+    logger.setLevel(logging.INFO)
+
+    from pyspark.sql import SparkSession          # here, so the tests can import this file without Spark
+
+    CatalogSetup(SparkSession.builder.getOrCreate(), catalog=args.catalog, env=args.env).run()
+
+
+if __name__ == "__main__":
+    main()

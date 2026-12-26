@@ -100,6 +100,14 @@
       "description": "Staging catalog",
       "order": 14,
       "skip_prompt_if": {}
+    },
+    "setup_catalog": {
+      "type": "string",
+      "default": "no",
+      "enum": ["yes", "no"],
+      "description": "Whether the bundle has the setup_catalog job, which then runs before the rest deploys",
+      "order": 15,
+      "skip_prompt_if": {}
     }
   }
 }

@@ -8,6 +8,8 @@ CLI's `default-python` template. On top of the bundle it writes:
 
 - **GitHub Actions workflows**: a push to `develop` deploys dev and a push to `main` deploys prod. An optional
   `staging` branch deploys a staging workspace. Prod and staging show the plan and deploy exactly that plan.
+- **`src/setup_catalog.py`**: a job that creates each environment's catalog and schemas and gives every group its
+  access, with different grants for dev and prod. The workflows run it before each deploy.
 - **`docs/CICD_SETUP.md`**: the one-time setup (service principals, grants, GitHub environments, sign-in),
   filled in with your project's names and values.
 - **`src/<package>/common/`**: a logger, Spark/dbutils helpers and `Settings(spark)`, which picks the dev,
@@ -74,6 +76,7 @@ secret scopes, catalog grants). The same list is added to the end of `docs/CICD_
 dab-init new [OUTPUT_DIR]          create a project
 dab-init add workflows             add the GitHub Actions workflows and docs/CICD_SETUP.md
 dab-init add common                add src/<package>/common/ and tests/common/
+dab-init add catalog               add the job that creates the catalog, schemas and grants
 dab-init add job NAME              add a job and its notebook or Python file
 dab-init add ai-gateway            add Unity AI Gateway provider and model services
 dab-init add genie NAME            add a Genie space and tools/genie_sync.py
@@ -96,6 +99,10 @@ It asks:
 | Dev catalog / Prod catalog | `dev` / `prod` |
 | Deploy a staging workspace from the staging branch? | no |
 | Staging workspace URL / Staging catalog (only with staging) | the prod URL / `staging` |
+| Your team's group (full use of dev, read-only in prod) | `data-engineers` |
+| Create the catalogs, schemas and grants with a setup job? | yes |
+| Schemas to create (only with the setup job) | `raw,silver,gold` |
+| Read-only group for the last schema in prod (only with the setup job) | none |
 | Branch whose merges deploy the dev workspace | `develop` |
 | Run lint, tests and a dev plan on pull requests? | no |
 | How GitHub Actions signs in to Databricks | `secret` (or `oidc`) |
@@ -129,6 +136,10 @@ An answers file uses the question keys. Any key left out takes its default:
   "include_staging": "yes",
   "staging_host": "https://staging-workspace.cloud.databricks.com",
   "staging_catalog": "staging",
+  "developers_group": "SALES_DEVELOPER",
+  "setup_catalog": "yes",
+  "schemas": "raw,silver,gold",
+  "readers_group": "SALES_READER",
   "include_job": "yes",
   "include_pipeline": "no",
   "serverless": "yes",
@@ -172,6 +183,10 @@ after three tries the command stops without writing anything.
   - asks which package when there are several;
   - fills `settings.py` from the targets in `databricks.yml`, staging included;
   - `--force` moves an older dab-init project to the current `settings.py`.
+- **`add catalog`**:
+  - asks for the schemas, your team's group and an optional read-only group;
+  - writes `src/setup_catalog.py`, its job and its tests, with grants for each target the bundle has;
+  - run `dab-init add workflows --force` afterwards, so GitHub Actions runs the job before each deploy.
 - **`add job NAME`**:
   - asks for a notebook or a Python file, serverless or a job cluster, and an optional daily schedule;
   - adds `common/` too when the project has none yet;
@@ -197,11 +212,13 @@ after three tries the command stops without writing anything.
 my_project/
 ├── databricks.yml                 the bundle: dev, [staging,] prod targets
 ├── resources/
-│   ├── my_project.schema.yml      the project's Unity Catalog schema
+│   ├── setup_catalog.job.yml      creates the catalog, schemas and grants
+│   ├── my_project.schema.yml      a schema resource (with a pipeline, or without the setup job)
 │   ├── my_project_job.job.yml     the sample job (optional)
 │   └── my_project_etl.pipeline.yml  the Lakeflow pipeline (optional)
 ├── src/
 │   ├── my_project/common/         logger.py, runtime.py, settings.py
+│   ├── setup_catalog.py           SCHEMAS, the grants per environment, and the class that applies them
 │   └── my_project_job.py          the job's notebook or Python file
 ├── tests/                         offline tests (tests/common runs without a workspace)
 ├── .github/workflows/             deploy-dev.yml, deploy-prod.yml [, deploy-staging.yml, pr-checks.yml]
@@ -227,6 +244,35 @@ my_project/
 - **Deploy workflow:** the prod and staging workflows validate, save a plan, show it in the run summary, and
   deploy exactly that plan. They stop on deletes unless re-run with `auto_approve`. Add required reviewers to
   the GitHub environment to approve each deploy.
+
+### Catalog, schemas and grants
+
+`src/setup_catalog.py` starts with what to create and who can do what in each environment:
+
+```python
+SCHEMAS = ["raw", "silver", "gold"]
+
+_DEV_GRANTS = {
+    "catalog": {"SALES_DEVELOPER": ["ALL PRIVILEGES"]},
+    "schemas": {},
+}
+_PROD_GRANTS = {
+    "catalog": {
+        "SALES_DEVELOPER": ["USE CATALOG", "USE SCHEMA", "SELECT", "READ VOLUME"],
+        "SALES_READER": ["USE CATALOG"],
+    },
+    "schemas": {"gold": {"SALES_READER": ["USE SCHEMA", "SELECT"]}},
+}
+```
+
+- **Exact lists:** a privilege you take off a list is revoked by the next run, and `[]` takes everything away. Groups
+  that are not named are left alone.
+- **Order:** the workflows deploy only this job (`bundle deploy --select`), run it, then deploy the rest.
+- **Errors:** the configuration is checked before any SQL runs. A failed catalog or schema stops the job. A failed
+  grant doesn't stop the other grants, but still fails the run. Known causes come with the fix.
+- **It never drops anything**, and it runs on serverless compute, which catalogs in Default Storage need.
+- **One-time access:** each deploy service principal needs `CREATE CATALOG` on the metastore, and the groups must
+  exist at account level.
 
 ### Settings in your code
 

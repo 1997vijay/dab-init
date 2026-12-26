@@ -1,4 +1,4 @@
-"""Copy the asset templates (common, job, workflows) into the project template.
+"""Copy the asset templates (common, catalog, job, workflows) into the project template.
 
 The project template must be complete on its own for `databricks bundle init`, so it holds copies of the
 assets' template/ trees under project/template/{{.project_name}}/. Edit an asset, then run:
@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "src" / "dab_init" / "templates"
-ASSETS = ("common", "job", "workflows")
+ASSETS = ("common", "catalog", "job", "workflows")
 PROJECT = TEMPLATES / "project" / "template" / "{{.project_name}}"
 IGNORED = {"__pycache__", ".pytest_cache", ".ruff_cache"}
 
