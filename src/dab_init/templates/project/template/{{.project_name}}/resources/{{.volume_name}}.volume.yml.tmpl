@@ -1,0 +1,41 @@
+{{if ne .include_volume "yes"}}{{skip "{{.volume_name}}.volume.yml"}}{{end -}}
+{{- $own := (regexp "^[$]").MatchString .volume_schema -}}
+# The {{.volume_name}} volume: files in Unity Catalog, such as files that arrive from other systems.
+# Its path, for a job parameter or a pipeline setting: ${resources.volumes.{{.volume_name}}.volume_path}
+# (/Volumes/<catalog>/<schema>/<volume>).
+#
+# The deploy creates it, so its schema has to exist first. A volume that already exists fails the deploy; take it over
+# once instead: databricks bundle deployment bind {{.volume_name}} <catalog>.<schema>.{{.volume_name}} -t <target>
+resources:
+  volumes:
+    {{.volume_name}}:
+      name: {{.volume_name}}
+      catalog_name: ${var.catalog}
+      schema_name: {{.volume_schema}}
+      volume_type: MANAGED
+      comment: Files of ${bundle.name}
+      # Access comes from the grants on its catalog and schema. For a group that should only get this volume:
+      # grants:
+      #   - principal: <group>
+      #     privileges: [READ_VOLUME, WRITE_VOLUME]
+      lifecycle:
+        prevent_destroy: true            # deleting a managed volume deletes its files
+{{- if .dev_target}}
+
+targets:
+  {{.dev_target}}:
+    resources:
+      volumes:
+        {{.volume_name}}:
+{{- if $own}}
+          name: {{.volume_name}}
+{{- else}}
+          # Everyone who deploys {{.dev_target}} gets their own volume. Development mode doesn't rename volumes by itself,
+          # and the second person to create the same one would fail.
+          name: dev_${workspace.current_user.short_name}_{{.volume_name}}
+{{- end}}
+          catalog_name: ${var.catalog}
+          schema_name: {{.volume_schema}}      # the same as above
+          lifecycle:
+            prevent_destroy: false
+{{- end}}

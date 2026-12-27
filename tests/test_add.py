@@ -5,6 +5,7 @@ import shutil
 import subprocess
 
 import pytest
+from helpers import load_yaml
 
 from dab_init import cli
 from dab_init.checklist import checklist
@@ -445,7 +446,7 @@ def test_add_outside_a_bundle_is_a_usage_error(spaced_tmp, cli_env, answers, cap
 STAGING = {"include_staging": "yes", "staging_host": "https://staging.example.com", "staging_catalog": "stg"}
 
 
-@pytest.mark.parametrize("staging", [{}, STAGING], ids=["no staging", "staging"])
+@pytest.mark.parametrize("staging", [{}, {**STAGING, "include_volume": "yes"}], ids=["no staging", "staging, volume"])
 def test_add_output_equals_new_for_the_same_answers(render, spaced_tmp, answers, staging):
     new_answers = {"project_name": "orders_feed", **HOSTS, "dev_branch": "main_dev", "pr_checks": "yes", **staging}
     made = render("project", new_answers) / "orders_feed"
@@ -455,6 +456,7 @@ def test_add_output_equals_new_for_the_same_answers(render, spaced_tmp, answers,
         shutil.copyfile(made / rel, bare / rel)
     answers["Dev branch"] = "main_dev"
     answers["pull requests"] = "yes"
+    answers["Add a volume"] = staging.get("include_volume", "no")
     for args in (("common",), ("catalog",), ("job", "orders_feed_job"), ("workflows",)):
         assert run(*args, "--project", bare) == 0, args
     added = [f for f in _files(bare) if f not in ("databricks.yml", "pyproject.toml",
@@ -842,3 +844,57 @@ def test_checklist_with_the_catalog_setup():
     assert "CREATE CATALOG" in text and "SALES_DEVELOPER" in text and "none" not in text
     assert "Check that the catalogs" not in text                               # the job creates them
     assert "Check that the catalogs dev and prod exist" in checklist(base, git_done=True, deps_done=True)
+
+
+# -- add volume ------------------------------------------------------------------------------------------------
+
+def _volume(project, name="landing"):
+    return load_yaml(project / "resources" / f"{name}.volume.yml")
+
+
+def test_add_catalog_can_add_a_volume_too(dp_project, answers, capsys):
+    answers["Schemas"] = "bronze,gold"
+    answers["Add a volume"] = "yes"
+    answers["Volume name"] = "inbox"
+    assert run("catalog", "--project", dp_project) == 0
+    assert _volume(dp_project, "inbox")["resources"]["volumes"]["inbox"]["schema_name"] == "bronze"
+    assert (dp_project / "src/setup_catalog.py").is_file()
+
+
+def test_add_catalog_adds_no_volume_by_default(dp_project, answers):
+    assert run("catalog", "--project", dp_project) == 0
+    assert not list((dp_project / "resources").glob("*.volume.yml"))
+
+
+def test_add_volume_follows_the_setup_job_and_the_dev_target(dp_project, answers, capsys):
+    answers["Schemas"] = "bronze,gold"
+    assert run("catalog", "--project", dp_project) == 0
+    assert run("volume", "exports", "--project", dp_project) == 0
+    question = next(q for q in answers.asked if q[0].startswith("Schema of the volume"))
+    assert question[1] == "bronze"                                             # SCHEMAS in src/setup_catalog.py
+    config = _volume(dp_project, "exports")
+    assert config["resources"]["volumes"]["exports"]["schema_name"] == "bronze"
+    assert config["targets"]["dev"]["resources"]["volumes"]["exports"]["name"].startswith("dev_$")
+    assert "${resources.volumes.exports.volume_path}" in capsys.readouterr().out
+
+
+def test_add_volume_uses_the_bundles_own_schema(dab_project, answers):
+    assert run("volume", "landing", "--project", dab_project) == 0
+    assert _volume(dab_project)["resources"]["volumes"]["landing"]["schema_name"] == "${resources.schemas.orders_feed.name}"
+
+
+def test_add_volume_without_development_mode_keeps_the_plain_name(dp_project, answers):
+    yml = dp_project / "databricks.yml"
+    yml.write_text(yml.read_text(encoding="utf-8").replace("    mode: development\n", ""), encoding="utf-8")
+    assert run("volume", "landing", "--project", dp_project) == 0
+    assert "targets" not in _volume(dp_project)
+
+
+def test_add_volume_refuses_what_it_cannot_do(dp_project, answers, tmp_path, capsys):
+    assert run("volume", "Bad-Name", "--project", dp_project) == 2
+    assert run("volume", "landing", "--project", tmp_path) == 2
+    assert run("volume", "landing", "--project", dp_project) == 0
+    assert run("volume", "landing", "--project", dp_project) == 1              # already there
+    assert "already" in capsys.readouterr().err
+    answers["Schema of the volume"] = "not a schema"
+    assert run("volume", "other", "--project", dp_project) == 2

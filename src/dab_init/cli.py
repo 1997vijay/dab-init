@@ -25,6 +25,7 @@ Commands:
   dab-init add workflows      add the GitHub Actions branch flow to an existing bundle
   dab-init add common         add common/ (logger, runtime, settings) to an existing project
   dab-init add catalog        add the job that creates the catalog, schemas and grants per environment
+  dab-init add volume NAME    add a Unity Catalog volume for files to an existing bundle
   dab-init add job NAME       add a job (resource YAML + notebook or Python file) to an existing bundle
   dab-init add ai-gateway     add Unity AI Gateway provider and model services (OpenAI, Anthropic)
   dab-init add genie NAME     add a Genie agent the bundle creates, and tools/genie_sync.py
@@ -98,6 +99,10 @@ def check_schemas(value: str) -> str | None:
     if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in names):
         return "Give comma-separated names of letters, digits and underscores, for example raw,silver,gold."
     return None if len({name.lower() for name in names}) == len(names) else "Name each schema once."
+
+
+def check_volume(value: str) -> str | None:
+    return None if NAME.match(value) else "Use lowercase letters, digits and underscores, starting with a letter."
 
 
 def check_limit(value: str) -> str | None:
@@ -532,10 +537,16 @@ def cmd_add_catalog(project: Path, force: bool) -> int:
     readers = ask_valid("Read-only group for the last schema in prod (none: no such group)", "none", check_principal)
     answers = {"schemas": schemas, "developers_group": developers, "readers_group": readers,
                "include_staging": "yes" if "staging" in targets else "no", "setup_catalog": "yes"}
-    with _Rendered("catalog", answers) as out:
-        pairs = [(out, project)]
+    volume = "none"
+    if ask("Add a volume for files too, in the first schema?", "no", ["yes", "no"]) == "yes":
+        volume = ask_valid("Volume name", "landing", check_volume)
+    with contextlib.ExitStack() as stack:
+        pairs = [(stack.enter_context(_Rendered("catalog", answers)), project)]
+        if volume != "none":
+            pairs.append((stack.enter_context(_Rendered("volume", {
+                "volume_name": volume, "volume_schema": schemas.split(",")[0], "dev_target": _dev_target(bundle)})), project))
         if not confirm_write(_planned(pairs, force), [("schemas", schemas), ("team's group", developers),
-                                                      ("read-only group", readers)]):
+                                                      ("read-only group", readers), ("volume", volume)]):
             return 0
         report = _place(pairs, force)
     _print_report(report)
@@ -566,6 +577,50 @@ def _catalog_notes(project: Path, bundle: dict | None, schemas: list[str], targe
           "principal needs, once:\n  GRANT CREATE CATALOG ON METASTORE TO `<deploy-sp-application-id>`;\n"
           "Try it: databricks bundle deploy -t dev --select jobs.setup_catalog, then databricks bundle run -t dev "
           "setup_catalog")
+
+
+# -- add volume ------------------------------------------------------------------------------------------------
+
+def _first_schema(project: Path, bundle: dict | None) -> str:
+    """Where a new volume goes: the first schema the setup job creates, else the bundle's own schema, else raw."""
+    script = project / "src" / f"{SETUP_JOB}.py"
+    if script.is_file():
+        found = re.search(r"^SCHEMAS\b[^=\n]*=\s*[\[(]\s*[\"']([A-Za-z_]\w*)[\"']", script.read_text(encoding="utf-8"), re.M)
+        if found:
+            return found.group(1)
+    return _genie_schema_ref(bundle) or "raw"
+
+
+def cmd_add_volume(name: str, project: Path, force: bool) -> int:
+    project = Path(project).resolve()
+    if check_volume(name):
+        print(f"'{name}' is not a valid volume name: use lowercase letters, digits and underscores, starting with a "
+              "letter (for example landing).", file=sys.stderr)
+        return 2
+    if proj.bundle_file(project) is None:
+        print(f"No databricks.yml in {project}: add volume works on a bundle. Pass --project <bundle folder>.",
+              file=sys.stderr)
+        return 2
+    bundle = _read_bundle(project)
+    volumes = ((bundle or {}).get("resources") or {}).get("volumes") or {}
+    if (project / "resources" / f"{name}.volume.yml").exists() or name in volumes:
+        print(f"A volume named {name} already exists in this bundle (resources/). Pick another name.", file=sys.stderr)
+        return 1
+    default = _first_schema(project, bundle)
+    schema = ask_valid("Schema of the volume (it must exist before the deploy)", default,
+                       lambda value: None if value == default else check_name(value))
+    dev = _dev_target(bundle)
+    with _Rendered("volume", {"volume_name": name, "volume_schema": schema, "dev_target": dev}) as out:
+        pairs = [(out, project)]
+        if not confirm_write(_planned(pairs, force), [("schema", schema), ("own copy per deployer in", dev or "no target")]):
+            return 0
+        report = _place(pairs, force)
+    _print_report(report)
+    _print_missing_variables(bundle, ["catalog"], _bundle_name(bundle, project))
+    print(f"\nIts path, for a job parameter: ${{resources.volumes.{name}.volume_path}}\n"
+          "Whoever deploys needs CREATE VOLUME on the schema; the owner of the schema has it.\n"
+          "Try it: databricks bundle deploy -t dev, then databricks bundle summary -t dev")
+    return 0
 
 
 # -- add job ---------------------------------------------------------------------------------------------------
@@ -1051,11 +1106,12 @@ def build_parser() -> argparse.ArgumentParser:
     for name, text in (("workflows", "GitHub Actions branch flow and docs/CICD_SETUP.md"),
                        ("common", "src/<package>/common/ and its tests"),
                        ("catalog", "the job that creates the catalog, schemas and grants: src/setup_catalog.py"),
+                       ("volume", "a Unity Catalog volume for files: resources/NAME.volume.yml"),
                        ("job", "a job: resources/NAME.job.yml and src/NAME.py"),
                        ("ai-gateway", "Unity AI Gateway provider and model services: resources/ai_gateway.yml"),
                        ("genie", "a Genie agent the bundle creates: resources/NAME.genie.yml, tools/genie_sync.py")):
         p = assets.add_parser(name, help=text)
-        if name in ("job", "genie"):
+        if name in ("volume", "job", "genie"):
             p.add_argument("name", help=f"{name} name: lowercase letters, digits and underscores")
         p.add_argument("--project", default=".", help="project folder (default: the current folder)")
         p.add_argument("--force", action="store_true", help="replace files that already exist (listed first)")
@@ -1090,6 +1146,8 @@ def main(argv: list[str] | None = None) -> int:
                 return cmd_add_common(project, args.force)
             if args.asset == "catalog":
                 return cmd_add_catalog(project, args.force)
+            if args.asset == "volume":
+                return cmd_add_volume(args.name, project, args.force)
             if args.asset == "ai-gateway":
                 return cmd_add_ai_gateway(project, args.force)
             if args.asset == "genie":

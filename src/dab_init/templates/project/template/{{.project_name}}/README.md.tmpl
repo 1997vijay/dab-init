@@ -26,7 +26,7 @@ A Databricks bundle project created by dab-init: {{if eq .include_job "yes"}}a j
 ## Layout
 
 - `databricks.yml`: bundle settings, variables, the dev{{if eq .include_staging "yes"}}, staging{{end}} and prod targets
-- `resources/`: {{if eq .setup_catalog "yes"}}the catalog setup job{{if eq .include_pipeline "yes"}}, the schema{{end}}{{else}}the schema{{end}}{{if eq .include_job "yes"}}, the job{{end}}{{if eq .include_pipeline "yes"}}, the pipeline{{end}}
+- `resources/`: {{if eq .setup_catalog "yes"}}the catalog setup job{{if eq .include_pipeline "yes"}}, the schema{{end}}{{else}}the schema{{end}}{{if eq .include_volume "yes"}}, the volume{{end}}{{if eq .include_job "yes"}}, the job{{end}}{{if eq .include_pipeline "yes"}}, the pipeline{{end}}
 {{if eq .setup_catalog "yes"}}- `src/setup_catalog.py`: creates the catalog and schemas, and who can do what in each environment
 {{end}}- `src/{{.package_name}}/common/`: `Settings` (each target's catalog, schema, secrets), `DBRXLogger`,
   `get_spark` / `get_dbutils`
@@ -52,6 +52,17 @@ _PROD_GRANTS = {"catalog": {"{{.developers_group}}": ["USE CATALOG", "USE SCHEMA
 
 `"catalog"` covers every schema and table; `"schemas"` gives a group access to one schema. The lists are exact: take a
 privilege off and the next run revokes it. Groups that are not named are left alone.
+
+{{end}}{{if eq .include_volume "yes"}}## Files
+
+`resources/{{.volume_name}}.volume.yml` creates the `{{.volume_name}}` volume. In prod its path is
+`/Volumes/{{.prod_catalog}}/{{if eq .setup_catalog "yes"}}{{.volume_schema}}{{else}}{{.project_name}}{{end}}/{{.volume_name}}`. In dev everyone who deploys gets their own, so let the bundle pass the path to a job:
+
+```yaml
+parameters: ["--files", "${resources.volumes.{{.volume_name}}.volume_path}"]
+```
+
+Deleting the volume deletes its files, so outside dev the bundle refuses to (`prevent_destroy`).
 
 {{end}}## Settings and secrets
 

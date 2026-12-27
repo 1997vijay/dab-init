@@ -77,6 +77,7 @@ dab-init new [OUTPUT_DIR]          create a project
 dab-init add workflows             add the GitHub Actions workflows and docs/CICD_SETUP.md
 dab-init add common                add src/<package>/common/ and tests/common/
 dab-init add catalog               add the job that creates the catalog, schemas and grants
+dab-init add volume NAME           add a Unity Catalog volume for files
 dab-init add job NAME              add a job and its notebook or Python file
 dab-init add ai-gateway            add Unity AI Gateway provider and model services
 dab-init add genie NAME            add a Genie space and tools/genie_sync.py
@@ -103,6 +104,7 @@ It asks:
 | Create the catalogs, schemas and grants with a setup job? | yes |
 | Schemas to create (only with the setup job) | `raw,silver,gold` |
 | Read-only group for the last schema in prod (only with the setup job) | none |
+| Add a volume for files, in the first schema? / Volume name | no / `landing` |
 | Branch whose merges deploy the dev workspace | `develop` |
 | Run lint, tests and a dev plan on pull requests? | no |
 | How GitHub Actions signs in to Databricks | `secret` (or `oidc`) |
@@ -140,6 +142,8 @@ An answers file uses the question keys. Any key left out takes its default:
   "setup_catalog": "yes",
   "schemas": "raw,silver,gold",
   "readers_group": "SALES_READER",
+  "include_volume": "yes",
+  "volume_name": "landing",
   "include_job": "yes",
   "include_pipeline": "no",
   "serverless": "yes",
@@ -186,7 +190,12 @@ after three tries the command stops without writing anything.
 - **`add catalog`**:
   - asks for the schemas, your team's group and an optional read-only group;
   - writes `src/setup_catalog.py`, its job and its tests, with grants for each target the bundle has;
+  - can add a volume in the first schema at the same time;
   - run `dab-init add workflows --force` afterwards, so GitHub Actions runs the job before each deploy.
+- **`add volume NAME`**:
+  - asks for the schema: by default the first one the setup job creates, or the bundle's own;
+  - writes `resources/NAME.volume.yml`, a managed volume that the bundle refuses to delete outside dev;
+  - where the bundle has a target in development mode, gives each deployer their own volume there.
 - **`add job NAME`**:
   - asks for a notebook or a Python file, serverless or a job cluster, and an optional daily schedule;
   - adds `common/` too when the project has none yet;
@@ -214,6 +223,7 @@ my_project/
 ├── resources/
 │   ├── setup_catalog.job.yml      creates the catalog, schemas and grants
 │   ├── my_project.schema.yml      a schema resource (with a pipeline, or without the setup job)
+│   ├── landing.volume.yml         a volume for files (optional)
 │   ├── my_project_job.job.yml     the sample job (optional)
 │   └── my_project_etl.pipeline.yml  the Lakeflow pipeline (optional)
 ├── src/

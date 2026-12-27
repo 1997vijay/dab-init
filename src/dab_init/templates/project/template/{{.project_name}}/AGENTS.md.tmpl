@@ -19,6 +19,8 @@ This is a Databricks bundle project (`databricks.yml`). Keep its conventions:
   GitHub Actions runs it before every deploy. Add a schema to `SCHEMAS`; change access in the environment's grants
   (`_DEV_GRANTS`, `_PROD_GRANTS`{{if eq .include_staging "yes"}}, `_STAGING_GRANTS`{{end}}): what is taken off a list is revoked. Never add a `DROP` to it, and
   never grant `MANAGE` in prod. It is the one job that takes parameters (`--catalog`, `--env`).
+{{end}}{{if eq .include_volume "yes"}}- **Volume.** `resources/{{.volume_name}}.volume.yml` declares the `{{.volume_name}}` volume. Refer to its path as
+  `${resources.volumes.{{.volume_name}}.volume_path}` in resources: in dev each deployer has their own.
 {{end}}- **Shared code.** `src/{{.package_name}}/common/` is imported from `src/` (no wheel). Notebooks in `src/` add
   their folder to `sys.path`; Python-file tasks run from `src/`.
 - **Checks before handing over.**

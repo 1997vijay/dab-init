@@ -1,0 +1,37 @@
+{
+  "welcome_message": "Adding a volume.",
+  "properties": {
+    "volume_name": {
+      "type": "string",
+      "default": "landing",
+      "description": "Volume name",
+      "order": 1,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "pattern_match_failure_message": "Use lowercase letters, digits and underscores, starting with a letter."
+    },
+    "volume_schema": {
+      "type": "string",
+      "default": "raw",
+      "description": "Schema of the volume",
+      "order": 2
+    },
+    "dev_target": {
+      "type": "string",
+      "default": "dev",
+      "description": "The target in development mode, empty if none",
+      "order": 3,
+      "skip_prompt_if": {}
+    },
+    "include_volume": {
+      "type": "string",
+      "default": "yes",
+      "enum": [
+        "yes",
+        "no"
+      ],
+      "description": "Include the volume",
+      "order": 4,
+      "skip_prompt_if": {}
+    }
+  }
+}

@@ -25,13 +25,13 @@ def test_python_dash_m_runs_the_command(tmp_path):
 def test_no_command_lists_the_commands(capsys):
     assert main([]) == 0
     out = capsys.readouterr().out
-    for cmd in ("new", "add workflows", "add common", "add catalog", "add job"):
+    for cmd in ("new", "add workflows", "add common", "add catalog", "add volume", "add job"):
         assert cmd in out, cmd
 
 
 def test_templates_ship_as_package_data():
     root = Path(dab_init.__file__).parent / "templates"
-    for name in ("common", "catalog", "job", "workflows", "project", "ai_gateway", "genie"):
+    for name in ("common", "catalog", "volume", "job", "workflows", "project", "ai_gateway", "genie"):
         assert (root / name / "databricks_template_schema.json").is_file(), name
 
 
@@ -39,5 +39,6 @@ def test_readme_documents_every_command():
     readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
     for text in ("uv tool install", "dab-init new", "dab-init add workflows", "dab-init add common",
                  "dab-init add job", "--force", "databricks auth login", "dab-init add ai-gateway",
-                 "dab-init add genie", "dab-init add catalog", "genie_sync.py", "Write these files?"):
+                 "dab-init add genie", "dab-init add catalog", "dab-init add volume",
+                 "genie_sync.py", "Write these files?"):
         assert text in readme, text
