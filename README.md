@@ -101,10 +101,11 @@ It asks:
 | Deploy a staging workspace from the staging branch? | no |
 | Staging workspace URL / Staging catalog (only with staging) | the prod URL / `staging` |
 | Your team's group (full use of dev, read-only in prod) | `data-engineers` |
-| Create the catalogs, schemas and grants with a setup job? | yes |
+| Create the catalogs, schemas, volumes and grants with a setup job? | yes |
 | Schemas to create (only with the setup job) | `raw,silver,gold` |
 | Read-only group for the last schema in prod (only with the setup job) | none |
-| Add a volume for files, in the first schema? / Volume name | no / `landing` |
+| Volumes to create, as `schema.volume`: `raw.landing,raw.checkpoint,gold.exports` (only with the setup job) | none |
+| Add a volume for files, in the project's own schema? / Volume name (only without the setup job) | no / `landing` |
 | Branch whose merges deploy the dev workspace | `develop` |
 | Run lint, tests and a dev plan on pull requests? | no |
 | How GitHub Actions signs in to Databricks | `secret` (or `oidc`) |
@@ -142,8 +143,7 @@ An answers file uses the question keys. Any key left out takes its default:
   "setup_catalog": "yes",
   "schemas": "raw,silver,gold",
   "readers_group": "SALES_READER",
-  "include_volume": "yes",
-  "volume_name": "landing",
+  "volumes": "raw.landing,raw.checkpoint",
   "include_job": "yes",
   "include_pipeline": "no",
   "serverless": "yes",
@@ -192,7 +192,7 @@ after three tries the command stops without writing anything.
 - **`add catalog`**:
   - asks for the schemas, your team's group and an optional read-only group;
   - writes `src/setup_catalog.py`, its job and its tests, with grants for each target the bundle has;
-  - can add a volume in the first schema at the same time, in `VOLUMES`;
+  - asks which volumes to create, as `schema.volume`, and puts them in `VOLUMES`;
   - `--force` renews the class and keeps your lists: `SCHEMAS`, `VOLUMES` and the grants;
   - run `dab-init add workflows --force` afterwards, so GitHub Actions runs the job before each deploy.
 - **`add volume NAME`**:

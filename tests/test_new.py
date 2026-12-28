@@ -88,6 +88,18 @@ def test_new_creates_the_project_with_main_and_dev_branch(cli_env, git_env, temp
     assert list(temp_root.iterdir()) == []
 
 
+def test_new_says_when_a_volume_adds_a_schema(cli_env, git_env, temp_root, config, spaced_tmp, capsys):
+    # Its schema is created too, so a typo would create one: say it.
+    path = config()
+    given = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**given, "schemas": "raw,gold", "volumes": "raw.landing,godl.exports"}), encoding="utf-8")
+    assert new(spaced_tmp / "a", path, subprocess.run, git=False, sync=False) == 0
+    assert "also creates the schema godl," in capsys.readouterr().out
+    path.write_text(json.dumps({**given, "schemas": "raw,gold", "volumes": "raw.landing"}), encoding="utf-8")
+    assert new(spaced_tmp / "b", path, subprocess.run, git=False, sync=False) == 0
+    assert "also creates" not in capsys.readouterr().out
+
+
 def test_new_refuses_an_existing_folder(cli_env, git_env, temp_root, config, spaced_tmp, capsys):
     out = spaced_tmp / "projects"
     (out / "orders_feed").mkdir(parents=True)

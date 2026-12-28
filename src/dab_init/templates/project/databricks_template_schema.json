@@ -130,7 +130,7 @@
         "yes",
         "no"
       ],
-      "description": "Create the catalogs, schemas and grants with a setup job?",
+      "description": "Create the catalogs, schemas, volumes and grants with a setup job?",
       "order": 14
     },
     "schemas": {
@@ -170,8 +170,15 @@
         "yes",
         "no"
       ],
-      "description": "Add a volume for files, in the first schema?",
-      "order": 17
+      "description": "Add a volume for files, in the project's own schema?",
+      "order": 17,
+      "skip_prompt_if": {
+        "properties": {
+          "setup_catalog": {
+            "const": "yes"
+          }
+        }
+      }
     },
     "volume_name": {
       "type": "string",
@@ -188,11 +195,26 @@
         }
       }
     },
+    "volumes": {
+      "type": "string",
+      "default": "{{if and (eq .setup_catalog \"yes\") (eq .include_volume \"yes\")}}{{index ((regexp \" *, *\").Split .schemas -1) 0}}.{{.volume_name}}{{else}}none{{end}}",
+      "description": "Volumes to create, as schema.volume (comma-separated, for example {{index ((regexp \" *, *\").Split .schemas -1) 0}}.landing,{{index ((regexp \" *, *\").Split .schemas -1) 0}}.checkpoint; none: no volumes)",
+      "pattern": "^(none|[A-Za-z_][A-Za-z0-9_]*\\.[a-z][a-z0-9_]*( *, *[A-Za-z_][A-Za-z0-9_]*\\.[a-z][a-z0-9_]*)*)$",
+      "pattern_match_failure_message": "Write schema.volume, for example raw.landing,raw.checkpoint, or none.",
+      "order": 19,
+      "skip_prompt_if": {
+        "properties": {
+          "setup_catalog": {
+            "const": "no"
+          }
+        }
+      }
+    },
     "dev_branch": {
       "type": "string",
       "default": "develop",
       "description": "Branch whose merges deploy the dev workspace (main deploys prod)",
-      "order": 19,
+      "order": 20,
       "pattern": "^[A-Za-z0-9._/-]+$",
       "pattern_match_failure_message": "A git branch name, for example develop."
     },
@@ -204,7 +226,7 @@
         "no"
       ],
       "description": "Run lint, tests and a dev plan on pull requests?",
-      "order": 20
+      "order": 21
     },
     "ci_auth": {
       "type": "string",
@@ -214,20 +236,20 @@
         "oidc"
       ],
       "description": "How GitHub Actions signs in to Databricks: secret (an OAuth secret of the deploy service principal, stored in GitHub) or oidc (a federation policy; needs a Databricks account admin)",
-      "order": 21
+      "order": 22
     },
     "package_name": {
       "type": "string",
       "default": "{{.project_name}}",
       "description": "Python package (src/<package>)",
-      "order": 22,
+      "order": 23,
       "skip_prompt_if": {}
     },
     "job_name": {
       "type": "string",
       "default": "{{.project_name}}_job",
       "description": "Job name",
-      "order": 23,
+      "order": 24,
       "skip_prompt_if": {}
     },
     "task_type": {
@@ -238,7 +260,7 @@
         "python"
       ],
       "description": "Task type",
-      "order": 24,
+      "order": 25,
       "skip_prompt_if": {}
     },
     "schedule": {
@@ -249,70 +271,70 @@
         "daily"
       ],
       "description": "Schedule",
-      "order": 25,
+      "order": 26,
       "skip_prompt_if": {}
     },
     "schedule_hour": {
       "type": "string",
       "default": "6",
       "description": "Hour of the daily run (UTC)",
-      "order": 26,
+      "order": 27,
       "skip_prompt_if": {}
     },
     "node_type_id": {
       "type": "string",
       "default": "{{smallest_node_type}}",
       "description": "Node type for classic compute",
-      "order": 27,
+      "order": 28,
       "skip_prompt_if": {}
     },
     "working_directory": {
       "type": "string",
       "default": ".",
       "description": "Folder with databricks.yml, relative to the repository root",
-      "order": 29,
+      "order": 30,
       "skip_prompt_if": {}
     },
     "workflow_suffix": {
       "type": "string",
       "default": "",
       "description": "Workflow file suffix",
-      "order": 30,
+      "order": 31,
       "skip_prompt_if": {}
     },
     "dev_scope": {
       "type": "string",
       "default": "{{.project_name}}-dev",
       "description": "Secret scope of dev in config/settings.json",
-      "order": 35,
+      "order": 36,
       "skip_prompt_if": {}
     },
     "prod_scope": {
       "type": "string",
       "default": "{{.project_name}}-prod",
       "description": "Secret scope of prod in config/settings.json",
-      "order": 36,
+      "order": 37,
       "skip_prompt_if": {}
     },
     "staging_scope": {
       "type": "string",
       "default": "{{.project_name}}-staging",
       "description": "Secret scope of staging in config/settings.json",
-      "order": 37,
+      "order": 38,
       "skip_prompt_if": {}
     },
     "volume_schema": {
       "type": "string",
       "description": "Schema of the volume",
-      "order": 38,
+      "order": 39,
       "skip_prompt_if": {},
-      "default": "{{if eq .setup_catalog \"yes\"}}{{index ((regexp \" *, *\").Split .schemas -1) 0}}{{else}}${resources.schemas.{{.project_name}}.name}{{end}}"
+      "default": "${resources.schemas.{{.project_name}}.name}"
     },
     "dev_target": {
       "type": "string",
       "default": "dev",
       "description": "The target in development mode",
-      "order": 39,
+      "order": 40,
       "skip_prompt_if": {}
     }
   },

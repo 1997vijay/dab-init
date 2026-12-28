@@ -2,6 +2,12 @@
 {{- $schemas := (regexp " *, *").Split .schemas -1 -}}
 {{- $last := "" -}}
 {{- range $schemas}}{{$last = .}}{{end -}}
+{{- /* A schema that only a volume names is created too: the volume needs it. */ -}}
+{{- $volumes := (regexp " *, *").Split .volumes -1 -}}
+{{- if ne .volumes "none"}}{{$all := .schemas}}
+{{- range $volumes}}{{$schema := index ((regexp "[.]").Split . -1) 0}}
+{{- if not ((regexp (printf `(?i)\b%s\b` $schema)).MatchString $all)}}{{$all = printf "%s,%s" $all $schema}}{{end}}
+{{- end}}{{$schemas = (regexp " *, *").Split $all -1}}{{end -}}
 {{- /* One group for both: list it once, with the team's access. */ -}}
 {{- $readers := .readers_group -}}
 {{- if eq $readers .developers_group}}{{$readers = "none"}}{{end -}}
@@ -40,9 +46,16 @@ SCHEMAS: List[str] = [{{range $i, $s := $schemas}}{{if $i}}, {{end}}"{{$s}}"{{en
 # While the YAML is still there, as the identity that deploys it and for each target, run
 #     databricks bundle deployment unbind <volume> -t <target>
 # and delete the YAML after that. A volume deleted by mistake: UNDROP VOLUME <catalog>.<schema>.<volume>, within 7 days.
-{{- if eq .include_volume "yes"}}
+{{- if ne .volumes "none"}}
 VOLUMES: Dict[str, List[str]] = {
-    "{{index $schemas 0}}": ["{{.volume_name}}"],
+{{- range $schema := $schemas}}{{$names := ""}}
+{{- range $volumes}}{{$pair := (regexp "[.]").Split . -1}}{{$name := printf `"%s"` (index $pair 1)}}
+{{- if (regexp (printf "(?i)^%s$" $schema)).MatchString (index $pair 0)}}
+{{- if eq $names ""}}{{$names = $name}}{{else if not ((regexp $name).MatchString $names)}}{{$names = printf "%s, %s" $names $name}}{{end}}
+{{- end}}{{end}}
+{{- if ne $names ""}}
+    "{{$schema}}": [{{$names}}],
+{{- end}}{{end}}
 }
 {{- else}}
 # For example: {"{{index $schemas 0}}": ["landing", "checkpoint"]}

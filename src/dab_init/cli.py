@@ -106,6 +106,23 @@ def check_volume(value: str) -> str | None:
     return None if NAME.match(value) else "Use lowercase letters, digits and underscores, starting with a letter."
 
 
+def check_volumes(value: str, schemas: list[str]) -> str | None:
+    if value == "none":
+        return None
+    pairs = [pair.strip() for pair in value.split(",")]
+    if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\.[a-z][a-z0-9_]*", pair) for pair in pairs):
+        return "Write schema.volume, for example raw.landing,raw.checkpoint, or none."
+    missing = _other_schemas(value, schemas)
+    return f"No schema {', '.join(missing)}. Use one of: {', '.join(schemas)}." if missing else None
+
+
+def _other_schemas(volumes: str, schemas: list[str]) -> list[str]:
+    """The schemas that the volumes name and the list of schemas does not."""
+    known = {name.strip().lower() for name in schemas}
+    named = [] if volumes == "none" else [pair.split(".")[0].strip() for pair in volumes.split(",")]
+    return [name for name in dict.fromkeys(named) if name.lower() not in known]
+
+
 def check_limit(value: str) -> str | None:
     return None if value.isdigit() and 1 <= int(value) <= 100000 else "Give a whole number from 1 to 100000."
 
@@ -564,14 +581,14 @@ def cmd_add_catalog(project: Path, force: bool) -> int:
     else:
         schemas = ",".join(_script_value(lists, "SCHEMAS") or ["raw"])
         shown = [("lists", f"kept from your src/{SETUP_JOB}.py")]
-    volume = "none"
-    if (lists is None or _script_value(lists, "VOLUMES") is None) and ask(
-            "Add a volume for files too, in the first schema?", "no", ["yes", "no"]) == "yes":
-        volume = ask_valid("Volume name", "landing", check_volume)
-        shown.append(("volume", volume))
+    volumes, names = "none", schemas.split(",")
+    if lists is None or _script_value(lists, "VOLUMES") is None:
+        volumes = ask_valid(f"Volumes to create, as schema.volume (comma-separated, for example {names[0]}.landing,"
+                            f"{names[0]}.checkpoint; none: no volumes)", volumes, lambda value: check_volumes(value, names))
+        shown.append(("volumes", volumes))
     answers = {"schemas": schemas, "developers_group": developers, "readers_group": readers,
                "include_staging": "yes" if "staging" in targets else "no", "setup_catalog": "yes",
-               "include_volume": "no" if volume == "none" else "yes", "volume_name": "landing" if volume == "none" else volume}
+               "volumes": volumes}
     with _Rendered("catalog", answers) as out:
         if lists is not None:
             made = out / "src" / f"{SETUP_JOB}.py"
@@ -688,10 +705,11 @@ def cmd_add_volume(name: str, project: Path, force: bool) -> int:
         print(f"A volume named {name} already exists in this bundle (resources/). Pick another name.", file=sys.stderr)
         return 1
     if (project / "src" / f"{SETUP_JOB}.py").is_file():
-        schema = _first_schema(project, bundle)
+        schemas = _script_value((project / "src" / f"{SETUP_JOB}.py").read_text(encoding="utf-8"), "SCHEMAS") or []
         print(f"This project creates its volumes with the {SETUP_JOB} job, which skips one that exists; a deploy would fail on "
-              f"it. Nothing was written. Add it to VOLUMES in src/{SETUP_JOB}.py:\n\nVOLUMES: Dict[str, List[str]] = {{\n"
-              f'    "{schema}": ["{name}"],\n}}\n\nNo VOLUMES in that file? It is older: dab-init add catalog --force adds it and '
+              f"it. Nothing was written. Add it to VOLUMES in src/{SETUP_JOB}.py, under the schema you want "
+              f"({', '.join(schemas) or 'see SCHEMAS'}):\n\nVOLUMES: Dict[str, List[str]] = {{\n"
+              f'    "<schema>": ["{name}"],\n}}\n\nNo VOLUMES in that file? It is older: dab-init add catalog --force adds it and '
               "keeps your lists.")
         return 0
     default = _first_schema(project, bundle)
@@ -1133,6 +1151,10 @@ def cmd_new(output_dir: Path, profile: str | None, config_file: Path | None, git
         shutil.rmtree(tmp, ignore_errors=True)
 
     print(f"Created {dest}")
+    added = _other_schemas(answers.get("volumes", "none"), answers.get("schemas", "").split(","))
+    if added:
+        print(f"The setup job also creates the schema {', '.join(added)}, which only your volumes name. Not what you meant? "
+              f"Change SCHEMAS and VOLUMES in src/{SETUP_JOB}.py.")
     failures: list[str] = []
     if root is not None:
         answers.update(working_directory=Path(os.path.relpath(dest, root.resolve())).as_posix(),

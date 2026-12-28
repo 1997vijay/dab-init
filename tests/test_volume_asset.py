@@ -1,9 +1,12 @@
 """volume asset: a Unity Catalog volume as a bundle resource, optional in `new` and `add catalog`."""
 
+import ast
 import json
+import re
 
 import pytest
 
+from conftest import TEMPLATES
 from helpers import load_yaml, merge, minimal_bundle, schema_errors
 
 HOSTS = {"dev_host": "https://dev.example.com", "prod_host": "https://prod.example.com", "node_type_id": "i3.xlarge"}
@@ -56,15 +59,53 @@ def test_a_new_project_has_no_volume_unless_asked(render):
         assert ".volume.yml" not in (p / name).read_text(encoding="utf-8"), name
 
 
-def test_with_the_setup_job_the_volume_is_created_there(render):
-    # Not as a bundle resource: a deploy fails on a volume that already exists.
-    p = _project(render, include_volume="yes", volume_name="inbox", schemas="bronze, silver")
+def _lists(project):
+    """SCHEMAS and VOLUMES of the project's setup script."""
+    tree = ast.parse((project / "src/setup_catalog.py").read_text(encoding="utf-8"))
+    values = {n.target.id: n.value for n in tree.body if isinstance(n, ast.AnnAssign)}
+    return ast.literal_eval(values["SCHEMAS"]), ast.literal_eval(values["VOLUMES"])
+
+
+def test_with_the_setup_job_volumes_go_into_the_schemas_you_name(render):
+    # Not as bundle resources: a deploy fails on a volume that already exists.
+    p = _project(render, schemas="bronze, silver,gold", volumes="bronze.inbox, silver.exports,bronze.archive")
     assert not list((p / "resources").glob("*.volume.yml"))
-    script = (p / "src/setup_catalog.py").read_text(encoding="utf-8")
-    assert '"bronze": ["inbox"],' in script[script.index("\nVOLUMES"):script.index("_DEV_GRANTS")]
+    assert _lists(p) == (["bronze", "silver", "gold"], {"bronze": ["inbox", "archive"], "silver": ["exports"]})
     assert "VOLUMES" in (p / "AGENTS.md").read_text(encoding="utf-8")
     answers = json.loads((p / ".dab-init.json").read_text(encoding="utf-8"))["answers"]
-    assert (answers["include_volume"], answers["volume_name"]) == ("yes", "inbox")
+    assert answers["volumes"] == "bronze.inbox, silver.exports,bronze.archive"
+
+
+def test_a_schema_that_only_a_volume_names_is_created_too(render):
+    # The setup job refuses a volume in a schema it does not create. The readers keep the last schema of the list.
+    p = _project(render, schemas="raw,gold", volumes="docs.files,RAW.landing,raw.landing", readers_group="readers")
+    assert _lists(p) == (["raw", "gold", "docs"], {"raw": ["landing"], "docs": ["files"]})
+    assert '"gold": {"readers":' in (p / "src/setup_catalog.py").read_text(encoding="utf-8")
+
+
+def test_an_answers_file_of_an_older_version_keeps_its_volume(render):
+    p = _project(render, include_volume="yes", volume_name="inbox", schemas="bronze,silver")
+    assert _lists(p) == (["bronze", "silver"], {"bronze": ["inbox"]})
+
+
+def test_new_asks_one_question_about_volumes():
+    asked = json.loads((TEMPLATES / "project/databricks_template_schema.json").read_text(encoding="utf-8"))["properties"]
+    skipped = {name: q["skip_prompt_if"]["properties"] for name, q in asked.items() if "volume" in name and q["skip_prompt_if"]}
+    # With the setup job: which volumes, in which schemas. Without it: one in the project's own schema.
+    assert skipped == {"volumes": {"setup_catalog": {"const": "no"}}, "include_volume": {"setup_catalog": {"const": "yes"}},
+                       "volume_name": {"include_volume": {"const": "no"}}}
+    assert "first schema" not in json.dumps(asked) and "schema.volume" in asked["volumes"]["description"]
+
+
+@pytest.mark.parametrize("value, ok", [("none", True), ("raw.landing", True), ("raw.landing, gold.exports", True),
+                                       ("landing", False), ("raw.", False), ("raw.landing,checkpoint", False),
+                                       ("raw.a.b", False), ("raw landing", False), ("", False), ("none,raw.a", False)])
+def test_the_question_accepts_only_schema_and_volume(value, ok):
+    from dab_init.cli import check_volumes
+    for template in ("project", "catalog"):
+        asked = json.loads((TEMPLATES / template / "databricks_template_schema.json").read_text(encoding="utf-8"))
+        assert bool(re.search(asked["properties"]["volumes"]["pattern"], value)) == ok, template
+    assert (check_volumes(value, ["raw", "gold"]) is None) == ok
 
 
 def test_without_the_setup_job_the_volume_is_a_bundle_resource(render, bundle_schema):

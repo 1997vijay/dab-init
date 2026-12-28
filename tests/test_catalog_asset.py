@@ -73,10 +73,10 @@ def _volumes(folder):
     return json.loads(done.stdout)
 
 
-def test_a_chosen_volume_goes_into_the_first_schema(render):
+def test_volumes_go_into_the_schemas_you_name(render):
     assert _volumes(render("catalog", {})) == {}
-    out = render("catalog", {"schemas": "bronze,gold", "include_volume": "yes", "volume_name": "inbox"})
-    assert _volumes(out) == {"bronze": ["inbox"]}
+    out = render("catalog", {"schemas": "bronze,gold", "volumes": "gold.exports,bronze.inbox,gold.reports"})
+    assert _volumes(out) == {"bronze": ["inbox"], "gold": ["exports", "reports"]}
 
 
 def test_the_script_warns_about_volumes_the_bundle_manages(render):
@@ -92,7 +92,7 @@ def test_one_group_for_both_keeps_the_teams_access(render):
 
 
 @pytest.mark.parametrize("answers", [{}, {"include_staging": "yes", "readers_group": "readers", "schemas": "one",
-                                           "include_volume": "yes"}],
+                                           "volumes": "one.landing,one.checkpoint"}],
                          ids=["defaults", "staging and readers"])
 def test_generated_tests_pass(render, answers):
     assert " passed" in _generated_tests(render("catalog", answers))

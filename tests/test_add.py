@@ -447,7 +447,7 @@ def test_add_outside_a_bundle_is_a_usage_error(spaced_tmp, cli_env, answers, cap
 STAGING = {"include_staging": "yes", "staging_host": "https://staging.example.com", "staging_catalog": "stg"}
 
 
-@pytest.mark.parametrize("staging", [{}, {**STAGING, "include_volume": "yes"}], ids=["no staging", "staging, volume"])
+@pytest.mark.parametrize("staging", [{}, {**STAGING, "volumes": "raw.landing,gold.exports"}], ids=["no staging", "staging, volume"])
 def test_add_output_equals_new_for_the_same_answers(render, spaced_tmp, answers, staging):
     new_answers = {"project_name": "orders_feed", **HOSTS, "dev_branch": "main_dev", "pr_checks": "yes", **staging}
     made = render("project", new_answers) / "orders_feed"
@@ -457,7 +457,7 @@ def test_add_output_equals_new_for_the_same_answers(render, spaced_tmp, answers,
         shutil.copyfile(made / rel, bare / rel)
     answers["Dev branch"] = "main_dev"
     answers["pull requests"] = "yes"
-    answers["Add a volume"] = staging.get("include_volume", "no")
+    answers["Volumes to create"] = staging.get("volumes", "none")
     for args in (("common",), ("catalog",), ("job", "orders_feed_job"), ("workflows",)):
         assert run(*args, "--project", bare) == 0, args
     added = [f for f in _files(bare) if f not in ("databricks.yml", "pyproject.toml",
@@ -851,13 +851,22 @@ def _volume(project, name="landing"):
     return load_yaml(project / "resources" / f"{name}.volume.yml")
 
 
-def test_add_catalog_can_add_a_volume_too(dp_project, answers, capsys):
+def test_add_catalog_creates_volumes_in_the_schemas_you_name(dp_project, answers, capsys):
     answers["Schemas"] = "bronze,gold"
-    answers["Add a volume"] = "yes"
-    answers["Volume name"] = "inbox"
+    answers["Volumes to create"] = "bronze.inbox,gold.exports,gold.reports"
     assert run("catalog", "--project", dp_project) == 0
-    assert '"bronze": ["inbox"],' in (dp_project / "src/setup_catalog.py").read_text(encoding="utf-8")
+    script = (dp_project / "src/setup_catalog.py").read_text(encoding="utf-8")
+    assert '"bronze": ["inbox"],\n    "gold": ["exports", "reports"],\n}' in script
     assert not list((dp_project / "resources").glob("*.volume.yml"))
+    assert len([q for q in answers.asked if "olume" in q[0]]) == 1             # one question, not one per detail
+
+
+def test_add_catalog_asks_again_for_a_volume_in_an_unknown_schema(dp_project, answers, capsys):
+    answers["Schemas"] = "bronze,gold"
+    answers["Volumes to create"] = "silver.inbox"
+    before = _files(dp_project)
+    assert run("catalog", "--project", dp_project) == 2
+    assert "No schema silver" in capsys.readouterr().out and _files(dp_project) == before
 
 
 def test_add_catalog_adds_no_volume_by_default(dp_project, answers):
@@ -872,7 +881,7 @@ def test_add_volume_points_to_the_setup_job_when_there_is_one(dp_project, answer
     capsys.readouterr()
     assert run("volume", "exports", "--project", dp_project) == 0
     out = capsys.readouterr().out
-    assert "VOLUMES in src/setup_catalog.py" in out and '"bronze": ["exports"]' in out
+    assert "VOLUMES in src/setup_catalog.py" in out and '"<schema>": ["exports"]' in out and "bronze, gold" in out
     assert _files(dp_project) == before                                        # nothing written, no YAML to fail later
 
 
@@ -895,11 +904,11 @@ def test_add_catalog_force_keeps_your_lists_and_adds_volumes(dp_project, answers
     assert "VOLUMES:" not in text
     script.write_text(text, encoding="utf-8")
     answers.asked.clear()
-    answers["Add a volume"] = "yes"
+    answers["Volumes to create"] = "gold.landing"
     assert run("catalog", "--project", dp_project, "--force") == 0
     new = script.read_text(encoding="utf-8")
     assert '"MY_GROUP": ["USE CATALOG"]' in new and 'SCHEMAS: List[str] = ["bronze", "gold"]' in new
-    assert '"bronze": ["landing"],' in new and "def create_volumes(self)" in new and "old_method" not in new
+    assert '"gold": ["landing"],' in new and "def create_volumes(self)" in new and "old_method" not in new
     assert not any("group" in q[0].lower() for q in answers.asked)            # it doesn't ask what the script already says
     compile(new, "setup_catalog.py", "exec")
     capsys.readouterr()
@@ -910,7 +919,7 @@ def test_add_catalog_force_keeps_your_lists_and_adds_volumes(dp_project, answers
 
 def test_add_catalog_says_how_to_move_a_volume_out_of_the_bundle(dp_project, answers, capsys):
     assert run("volume", "landing", "--project", dp_project) == 0
-    answers["Add a volume"] = "yes"
+    answers["Volumes to create"] = "raw.landing"
     capsys.readouterr()
     assert run("catalog", "--project", dp_project) == 0
     out = capsys.readouterr().out

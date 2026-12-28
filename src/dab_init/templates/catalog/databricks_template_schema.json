@@ -47,23 +47,13 @@
       "order": 5,
       "skip_prompt_if": {}
     },
-    "include_volume": {
+    "volumes": {
       "type": "string",
-      "default": "no",
-      "enum": [
-        "yes",
-        "no"
-      ],
-      "description": "Add a volume for files, in the first schema?",
-      "order": 6,
-      "skip_prompt_if": {}
-    },
-    "volume_name": {
-      "type": "string",
-      "default": "landing",
-      "description": "Volume name",
-      "order": 7,
-      "skip_prompt_if": {}
+      "default": "none",
+      "description": "Volumes to create, as schema.volume",
+      "pattern": "^(none|[A-Za-z_][A-Za-z0-9_]*\\.[a-z][a-z0-9_]*( *, *[A-Za-z_][A-Za-z0-9_]*\\.[a-z][a-z0-9_]*)*)$",
+      "pattern_match_failure_message": "Write schema.volume, for example raw.landing,raw.checkpoint, or none.",
+      "order": 6
     }
   }
 }

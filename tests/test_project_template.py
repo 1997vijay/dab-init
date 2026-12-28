@@ -192,7 +192,7 @@ def test_project_follows_the_github_sign_in(render, auth):
 
 
 @pytest.mark.parametrize("answers", [{}, {"setup_catalog": "no", "include_volume": "yes"},
-                                     {"include_volume": "yes", "include_staging": "yes", "include_pipeline": "yes"}],
+                                     {"volumes": "raw.landing", "include_staging": "yes", "include_pipeline": "yes"}],
                          ids=["default", "volume as a resource", "everything"])
 def test_the_readme_is_how_to_start_not_how_it_works_inside(render, answers):
     # Grants, settings and volumes are explained in AGENTS.md and in the files themselves.
