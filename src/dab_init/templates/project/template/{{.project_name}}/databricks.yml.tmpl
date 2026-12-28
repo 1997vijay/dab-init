@@ -19,7 +19,7 @@ variables:
   catalog:
     description: Unity Catalog catalog for this target.
   secret_scope:
-    description: Secret scope of this target (SCOPE in common/settings.py).
+    description: Secret scope of this target (SCOPE in config/settings.json).
 {{if or (ne .setup_catalog "yes") (eq .include_pipeline "yes")}}  protect_data:
     description: When true, the schema cannot be destroyed by `bundle destroy`.
     default: true

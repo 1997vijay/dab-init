@@ -1,6 +1,7 @@
 """add workflows / add common / add job on existing projects."""
 
 import hashlib
+import json
 import shutil
 import subprocess
 
@@ -223,8 +224,7 @@ def test_add_common_force_moves_an_older_project_to_targets(render, answers, cap
     bundle.write_text(bundle.read_text(encoding="utf-8").replace(
         "variables:\n", "variables:\n  schema:\n    default: orders_feed\n", 1), encoding="utf-8")
     assert run("common", "--project", made, "--force") == 0
-    text = (made / "src/orders_feed/common/settings.py").read_text(encoding="utf-8")
-    assert '    "CATALOG_NAME":     "dev",' in text and "SCHEMA_NAME" not in text and "widgets" not in text
+    assert _settings(made, "orders_feed")["dev"]["CATALOG_NAME"] == "dev"
 
 
 def test_add_workflows_deploys_dev(dp_project, answers, capsys):
@@ -285,21 +285,22 @@ def test_add_workflows_outside_git_writes_in_the_project_and_says_so(dp_project,
     assert "repository root" in capsys.readouterr().out
 
 
+def _settings(project, package="legacy_app"):
+    return json.loads((project / "src" / package / "config/settings.json").read_text(encoding="utf-8"))
+
+
 def test_add_common_finds_the_package(dp_project, answers, capsys):
     before = _sha(dp_project / "databricks.yml")
     assert run("common", "--project", dp_project) == 0
     out = capsys.readouterr().out
     assert (dp_project / "src/legacy_app/common/settings.py").is_file()
     assert (dp_project / "tests/common/test_settings.py").is_file()
-    assert "- name:" not in out and "variables:" not in out            # nothing for databricks.yml any more
-    text = (dp_project / "src/legacy_app/common/settings.py").read_text(encoding="utf-8")
-    assert ('_DEV_CONFIG: Dict[str, str] = {\n    "client_id_key":    "client-id",\n'
-            '    "client_secret_key":"client-secret",\n    "CATALOG_NAME":     "workspace",\n'
-            '    "ENV":              "dev",\n    "SCOPE":            "legacy_app-dev"\n}') in text
-    assert '    "SCOPE":            "legacy_app-prod"' in text and "SCHEMA_NAME" not in text
-    assert ('    "dev.example.com": ("legacy_app Dev",  _DEV_CONFIG),\n'
-            '    "prod.example.com":  ("legacy_app Prod", _PROD_CONFIG),') in text
-    assert "_DEV_CONFIG" in out and "legacy_app-dev" in out
+    assert "variables:" not in out                                     # nothing for databricks.yml
+    configs = _settings(dp_project)
+    assert configs["dev"] == {"client_id_key": "client-id", "client_secret_key": "client-secret",
+                              "CATALOG_NAME": "workspace", "ENV": "dev", "SCOPE": "legacy_app-dev"}
+    assert configs["prod"]["SCOPE"] == "legacy_app-prod"
+    assert "config/settings.json" in out and "legacy_app-dev" in out
     assert _sha(dp_project / "databricks.yml") == before
 
 
@@ -332,7 +333,7 @@ def test_add_common_never_picks_a_folder_that_differs_only_by_capitals(cli_env, 
     question = next(q for q in answers.asked if "package" in q[0].lower())
     assert question[1] == "consumer_reviews"
     assert _folders(project / "src") == ["ConsumerReviews", "consumer_reviews"]
-    assert _folders(project / "src" / "consumer_reviews") == ["common"]
+    assert _folders(project / "src" / "consumer_reviews") == ["common", "config"]
     assert _folders(project / "src" / "ConsumerReviews") == []
 
 
@@ -351,7 +352,7 @@ def test_add_job_imports_the_package_it_wrote(cli_env, spaced_tmp, answers):
     answers["task type"] = "python"
     assert run("job", "reviews_daily", "--project", project) == 0
     assert "from consumer_reviews.common import" in (project / "src/reviews_daily.py").read_text(encoding="utf-8")
-    assert _folders(project / "src" / "consumer_reviews") == ["common"]
+    assert _folders(project / "src" / "consumer_reviews") == ["common", "config"]
 
 
 def test_add_job_writes_the_job_and_adds_common_first(dp_project, answers, capsys):
@@ -360,9 +361,9 @@ def test_add_job_writes_the_job_and_adds_common_first(dp_project, answers, capsy
     assert (dp_project / "resources/orders_daily.job.yml").is_file()
     assert (dp_project / "src/orders_daily.py").is_file()
     assert (dp_project / "src/legacy_app/common/settings.py").is_file()
-    assert "common/" in out and "_DEV_CONFIG" in out and "variables:" not in out
+    assert "common/" in out and "config/settings.json" in out and "variables:" not in out
     job = (dp_project / "resources/orders_daily.job.yml").read_text(encoding="utf-8")
-    assert "parameters" not in job and "environment_key: default" not in job      # notebook on serverless
+    assert "default: ${bundle.target}" in job and "environment_key: default" not in job      # notebook on serverless
 
 
 def test_add_workflows_no_writes_nothing(dp_project, answers, capsys):
@@ -740,10 +741,8 @@ def test_add_workflows_and_common_pick_up_a_staging_target(dp_project, answers, 
     assert "https://staging.example.com" in (dp_project / "docs/CICD_SETUP.md").read_text(encoding="utf-8")
     assert "Add this staging target" not in out
     assert run("common", "--project", dp_project) == 0
-    text = (dp_project / "src/legacy_app/common/settings.py").read_text(encoding="utf-8")
-    assert ('    "CATALOG_NAME":     "stg",\n    "ENV":              "staging",\n'
-            '    "SCOPE":            "legacy_app-staging"\n}') in text
-    assert '    "staging.example.com": ("legacy_app Staging", _STAGING_CONFIG),' in text
+    staging = _settings(dp_project)["staging"]
+    assert (staging["CATALOG_NAME"], staging["ENV"], staging["SCOPE"]) == ("stg", "staging", "legacy_app-staging")
 
 
 def test_add_workflows_with_staging_prints_the_target_to_paste(dp_project, answers, capsys):
@@ -898,3 +897,45 @@ def test_add_volume_refuses_what_it_cannot_do(dp_project, answers, tmp_path, cap
     assert "already" in capsys.readouterr().err
     answers["Schema of the volume"] = "not a schema"
     assert run("volume", "other", "--project", dp_project) == 2
+
+
+# -- env: the parameter that picks the environment ---------------------------------------------------------------
+
+def test_add_common_names_the_jobs_that_do_not_pass_env(dp_project, answers, capsys):
+    (dp_project / "resources").mkdir(exist_ok=True)
+    (dp_project / "resources/old.job.yml").write_text(
+        "resources:\n  jobs:\n    old_load:\n      name: old_load\n    new_load:\n      name: new_load\n"
+        "      parameters:\n        - name: env\n          default: ${bundle.target}\n", encoding="utf-8")
+    assert run("common", "--project", dp_project) == 0
+    out = capsys.readouterr().out
+    note = out[out.index("does not pass env"):] if "does not pass env" in out else out
+    assert "old_load" in out and "new_load" not in out and "default: ${bundle.target}" in note
+
+
+def test_add_job_on_older_settings_says_how_to_move_on(dp_project, answers, capsys):
+    assert run("common", "--project", dp_project) == 0
+    (dp_project / "src/legacy_app/config/settings.json").unlink()              # settings.py of dab-init 0.3 and older
+    capsys.readouterr()
+    assert run("job", "orders_daily", "--project", dp_project) == 0
+    assert "dab-init add common --force" in capsys.readouterr().out
+
+
+def test_add_common_names_targets_without_values(dp_project, answers, capsys):
+    yml = dp_project / "databricks.yml"
+    yml.write_text(yml.read_text(encoding="utf-8").replace("  prod:\n", "  qa:\n    mode: production\n  prod:\n"), encoding="utf-8")
+    assert run("common", "--project", dp_project) == 0
+    assert "no values for the target qa" in capsys.readouterr().out
+
+
+def test_add_common_force_keeps_your_values(dp_project, answers, capsys):
+    assert run("common", "--project", dp_project) == 0
+    values = dp_project / "src/legacy_app/config/settings.json"
+    configs = _settings(dp_project)
+    configs["dev"]["RAW_SCHEMA"] = "raw"
+    values.write_text(json.dumps(configs), encoding="utf-8")
+    code = dp_project / "src/legacy_app/common/settings.py"
+    code.write_text("# old\n", encoding="utf-8")
+    capsys.readouterr()
+    assert run("common", "--project", dp_project, "--force") == 0
+    assert _settings(dp_project)["dev"]["RAW_SCHEMA"] == "raw" and "class Settings" in code.read_text(encoding="utf-8")
+    assert "Kept your src/legacy_app/config/settings.json" in capsys.readouterr().out

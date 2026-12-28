@@ -28,8 +28,8 @@ A Databricks bundle project created by dab-init: {{if eq .include_job "yes"}}a j
 - `databricks.yml`: bundle settings, variables, the dev{{if eq .include_staging "yes"}}, staging{{end}} and prod targets
 - `resources/`: {{if eq .setup_catalog "yes"}}the catalog setup job{{if eq .include_pipeline "yes"}}, the schema{{end}}{{else}}the schema{{end}}{{if eq .include_volume "yes"}}, the volume{{end}}{{if eq .include_job "yes"}}, the job{{end}}{{if eq .include_pipeline "yes"}}, the pipeline{{end}}
 {{if eq .setup_catalog "yes"}}- `src/setup_catalog.py`: creates the catalog and schemas, and who can do what in each environment
-{{end}}- `src/{{.package_name}}/common/`: `Settings` (each target's catalog, schema, secrets), `DBRXLogger`,
-  `get_spark` / `get_dbutils`
+{{end}}- `src/{{.package_name}}/common/`: `Settings`, `DBRXLogger`, `get_spark` / `get_dbutils`
+- `src/{{.package_name}}/config/settings.json`: each environment's catalog, secret scope and your own values
 {{- if eq .include_job "yes"}}
 - `src/{{.job_name}}.py`: the job's {{if eq .task_type "notebook"}}notebook{{else}}Python file{{end}}
 {{- end}}
@@ -66,9 +66,8 @@ Deleting the volume deletes its files, so outside dev the bundle refuses to (`pr
 
 {{end}}## Settings and secrets
 
-Dev's and prod's catalog and secret scope are in `_DEV_CONFIG` and `_PROD_CONFIG`, at the top of
-`src/{{.package_name}}/common/settings.py`. `Settings(spark)` picks one from the workspace URL (`_WORKSPACE_MAP`),
-so notebooks and jobs pass nothing:
+Each environment's catalog and secret scope are in `src/{{.package_name}}/config/settings.json`. `Settings(spark)` gives you
+the block of the environment the code runs in:
 
 ```python
 from {{.package_name}}.common import Settings
@@ -79,9 +78,20 @@ settings.CLIENT_ID, settings.CLIENT_SECRET       # the secrets client_id_key / c
 dbutils.secrets.get(settings.SCOPE, "api-key")   # the environment's secret scope ({{.project_name}}-dev / -prod)
 ```
 
-Every key in the dicts becomes an attribute: add your own (a schema, a volume). When dev and prod share a
-workspace, `_WORKSPACE_MAP` lists it twice and Python keeps the prod line: pass `env_override="dev"` in dev. When
-a catalog or secret scope changes, change it in the dicts and in `databricks.yml`.
+Every key in a block becomes an attribute, so add your own (a schema, a volume) to each environment. Put names in it,
+never secret values. When a catalog or secret scope changes, change it there and in `databricks.yml`.
+
+The environment is dev, unless the job says otherwise. `dab-init add job` writes this for you; add it to jobs you write
+by hand, or they use dev's values in prod:
+
+```yaml
+parameters:
+  - name: env
+    default: ${bundle.target}
+```
+
+A Python-file task gets arguments instead: `parameters: ["--env", "${bundle.target}"]`, and
+`Settings(spark, env_override=args.env)` in the file.
 
 ## Adding more
 

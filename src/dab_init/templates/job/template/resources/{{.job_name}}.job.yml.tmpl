@@ -1,6 +1,7 @@
 {{if eq .include_job "no"}}{{skip "{{.job_name}}.job.yml"}}{{end -}}
-# The {{.job_name}} job. It passes nothing: src/{{.job_name}}.py gets the catalog, schema and secret scope from
-# Settings(spark) (_DEV_CONFIG / _PROD_CONFIG in src/{{.package_name}}/common/settings.py).
+# The {{.job_name}} job. It passes its environment, env: the name of the target. With it, Settings in src/{{.job_name}}.py
+# takes that environment's catalog and secret scope from src/{{.package_name}}/config/settings.json. Keep it: without
+# env, Settings uses dev, in prod too.
 resources:
   jobs:
     {{.job_name}}:
@@ -12,6 +13,11 @@ resources:
       timeout_seconds: 7200
       queue:
         enabled: true
+{{- if eq .task_type "notebook"}}
+      parameters:
+        - name: env
+          default: ${bundle.target}
+{{- end}}
 {{- if eq .schedule "daily"}}
       schedule:
         quartz_cron_expression: "0 0 {{.schedule_hour}} * * ?"    # {{.schedule_hour}}:00 UTC every day
@@ -58,4 +64,5 @@ resources:
 {{- else}}
           spark_python_task:
             python_file: ../src/{{.job_name}}.py
+            parameters: ["--env", "${bundle.target}"]
 {{- end}}

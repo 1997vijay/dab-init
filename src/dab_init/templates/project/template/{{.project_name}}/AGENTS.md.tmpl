@@ -11,9 +11,13 @@ This is a Databricks bundle project (`databricks.yml`). Keep its conventions:
 - **Prod rules.** Prod is deployed only by the prod deploy service principal, so it lives in that service
   principal's folder and runs as it; never set `root_path` to `/Workspace/Shared` or a person's folder.
   Prod permissions go to service principals and groups, not people.
-- **Settings.** Code gets the catalog and secret scope from `Settings(spark)` (`{{.package_name}}.common`):
-  `_DEV_CONFIG` / `_PROD_CONFIG` in `src/{{.package_name}}/common/settings.py`, picked by the workspace URL
-  (`_WORKSPACE_MAP`). Jobs pass no parameters and notebooks define no widgets for them. Keep the dicts in step with `databricks.yml`. Do not hard-code catalogs, schemas, hosts or secret values elsewhere.
+- **Settings.** Code gets the catalog and secret scope from `Settings(spark)` (`{{.package_name}}.common`). The values are in
+  `src/{{.package_name}}/config/settings.json`, one block per environment; add new values there and leave `common/settings.py`
+  as it is. The job's `env` parameter picks the environment, and it is dev when there is none. So every job that uses
+  `Settings` passes it: a notebook job has the job parameter `env` with the default `${bundle.target}`, a Python-file task
+  passes `--env ${bundle.target}` and gives it to `Settings(spark, env_override=...)`. Notebooks define no widget for it.
+  Keep the file in step with `databricks.yml`. No secret values in it, only the names of secrets. Do not hard-code
+  catalogs, schemas, hosts or secret values elsewhere.
 {{if or (ne .setup_catalog "yes") (eq .include_pipeline "yes")}}  Refer to the schema as `${resources.schemas.{{.project_name}}.name}` in resources: development mode renames it.
 {{end}}{{if eq .setup_catalog "yes"}}- **Catalog, schemas and grants** come from the `setup_catalog` job (`src/setup_catalog.py`), not from bundle resources.
   GitHub Actions runs it before every deploy. Add a schema to `SCHEMAS`; change access in the environment's grants

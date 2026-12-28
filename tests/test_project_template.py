@@ -86,53 +86,36 @@ def test_project_bundle_validates_and_follows_the_house_rules(render, bundle_sch
     assert "databricks-core" not in agents and "aitools install" not in agents
 
 
-def _settings_config(project):
-    """_DEV_CONFIG, _PROD_CONFIG and _WORKSPACE_MAP from the project's common/settings.py, as the project imports it."""
-    code = ("import json; from orders_feed.common import settings as s; "
-            "print(json.dumps([s._DEV_CONFIG, s._PROD_CONFIG, s._WORKSPACE_MAP]))")
-    r = subprocess.run([sys.executable, "-c", code], cwd=project, capture_output=True, text=True,
-                       env={**os.environ, "PYTHONPATH": str(project / "src")})
-    assert r.returncode == 0, r.stderr
-    return json.loads(r.stdout)
+def _settings_json(project):
+    return json.loads((project / "src/orders_feed/config/settings.json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("shared", [False, True], ids=["two workspaces", "one workspace"])
-def test_settings_holds_each_environments_values_from_databricks_yml(render, shared):
+def test_settings_json_matches_databricks_yml(render, shared):
+    # The environment comes from the job, not from the host, so sharing a workspace makes no difference.
     hosts = {**HOSTS, "prod_host": HOSTS["dev_host"] + "/"} if shared else HOSTS
     p = render("project", {"project_name": "orders_feed", **hosts, "dev_catalog": "rag_dev",
                            "prod_catalog": "rag"}) / "orders_feed"
-    dev, prod, workspaces = _settings_config(p)
-    keys = {"client_id_key": "client-id", "client_secret_key": "client-secret"}
-    assert dev == {**keys, "CATALOG_NAME": "rag_dev", "ENV": "dev", "SCOPE": "orders_feed-dev"}
-    assert prod == {**keys, "CATALOG_NAME": "rag", "ENV": "prod", "SCOPE": "orders_feed-prod"}
-    text = (p / "src" / "orders_feed" / "common" / "settings.py").read_text(encoding="utf-8")
-    prod_host = "dev.example.com" if shared else "prod.example.com"
-    noqa = "  # noqa: F601" if shared else ""       # the same key twice: lint would fail the PR checks
-    assert ('    "dev.example.com": ("orders_feed Dev",  _DEV_CONFIG),\n'
-            f'    "{prod_host}":  ("orders_feed Prod", _PROD_CONFIG),{noqa}\n') in text    # the user's two lines
-    for gone in ("SCHEMA_NAME", "_folder_config", "_display_name", "_HOME", "def table"):
-        assert gone not in text, gone
-    if shared:      # one workspace, listed twice: Python keeps the second line
-        assert workspaces == {"dev.example.com": ["orders_feed Prod", prod]}
-    else:
-        assert workspaces == {"dev.example.com": ["orders_feed Dev", dev], "prod.example.com": ["orders_feed Prod", prod]}
-    targets = load_yaml(p / "databricks.yml")["targets"]
-    assert (dev["CATALOG_NAME"], dev["SCOPE"]) == (targets["dev"]["variables"]["catalog"],
-                                                   targets["dev"]["variables"]["secret_scope"])
-    assert (prod["CATALOG_NAME"], prod["SCOPE"]) == (targets["prod"]["variables"]["catalog"],
-                                                     targets["prod"]["variables"]["secret_scope"])
+    configs, targets = _settings_json(p), load_yaml(p / "databricks.yml")["targets"]
+    assert list(configs) == list(targets) == ["dev", "prod"]
+    for env, values in configs.items():
+        assert (values["CATALOG_NAME"], values["SCOPE"]) == (targets[env]["variables"]["catalog"],
+                                                             targets[env]["variables"]["secret_scope"])
     notebook = (p / "src" / "orders_feed_job.py").read_text(encoding="utf-8")
     assert "settings = Settings(spark)" in notebook and "widgets" not in notebook
+    for f in (x for x in p.rglob("*") if x.is_file()):
+        text = f.read_text(encoding="utf-8", errors="replace")
+        assert "_DEV_CONFIG" not in text and "_WORKSPACE_MAP" not in text, f
 
 
 @pytest.mark.parametrize("serverless", ["yes", "no"])
-def test_job_passes_nothing_and_pipeline_uses_the_deployed_schema_name(render, serverless):
+def test_job_passes_its_environment_and_pipeline_uses_the_deployed_schema_name(render, serverless):
     # Development mode renames bundle-managed schemas (dev_<user>_orders_feed): the pipeline names the resource.
     p = render("project", {"project_name": "orders_feed", **HOSTS, "include_pipeline": "yes",
                            "serverless": serverless}) / "orders_feed"
     cfg = _merged_bundle(p)
     job = cfg["resources"]["jobs"]["orders_feed_job"]
-    assert "parameters" not in job
+    assert job["parameters"] == [{"name": "env", "default": "${bundle.target}"}]
     pipeline = cfg["resources"]["pipelines"]["orders_feed_etl"]
     assert pipeline["schema"] == SCHEMA_REF and pipeline["catalog"] == "${var.catalog}"
     assert pipeline.get("serverless", False) == (serverless == "yes")
@@ -192,7 +175,7 @@ def test_dev_and_prod_are_the_only_targets_and_ci_deploys_dev(render):
     assert "dev_shared" not in ci
     # Staging is optional and off by default: no workflow, no target, no _STAGING_CONFIG, nothing in the doc.
     assert not (wf / "deploy-staging.yml").exists() and "staging" not in ci
-    assert "_STAGING_CONFIG" not in (p / "src/orders_feed/common/settings.py").read_text(encoding="utf-8")
+    assert "staging" not in _settings_json(p)
     assert "staging" not in (p / "docs/CICD_SETUP.md").read_text(encoding="utf-8")
     assert "ci_dev_target" not in (p / ".dab-init.json").read_text(encoding="utf-8")
 
@@ -262,24 +245,9 @@ def test_staging_branch_deploys_the_staging_workspace_like_prod(render, bundle_s
     assert '"staging"' in (wf / "pr-checks.yml").read_text(encoding="utf-8")       # PRs into staging are checked
     assert "staging" in (wf / "deploy-prod.yml").read_text(encoding="utf-8")      # the branch flow names it
 
-    text = (p / "src/orders_feed/common/settings.py").read_text(encoding="utf-8")
-    assert ('_STAGING_CONFIG: Dict[str, str] = {\n    "client_id_key":    "client-id",\n'
-            '    "client_secret_key":"client-secret",\n    "CATALOG_NAME":     "rag_staging",\n'
-            '    "ENV":              "staging",\n    "SCOPE":            "orders_feed-staging"\n}\n\n_PROD_CONFIG') in text
-    assert 'mapping = {"dev": _DEV_CONFIG, "staging": _STAGING_CONFIG, "prod": _PROD_CONFIG}' in text
-    assert "env_override must be 'dev', 'staging' or 'prod'" in text
-    code = ("import json; from orders_feed.common import settings as s; "
-            "print(json.dumps([s._STAGING_CONFIG, s._WORKSPACE_MAP]))")
-    r = subprocess.run([sys.executable, "-c", code], cwd=p, capture_output=True, text=True,
-                       env={**os.environ, "PYTHONPATH": str(p / "src")})
-    assert r.returncode == 0, r.stderr
-    staging_cfg, workspaces = json.loads(r.stdout)
-    assert staging_cfg["CATALOG_NAME"] == "rag_staging" and staging_cfg["ENV"] == "staging"
-    if shared:      # one host three times: Python keeps the last line (prod); lint is told that is intended
-        assert text.count("  # noqa: F601") == 2 and list(workspaces) == ["one.example.com"]
-        assert workspaces["one.example.com"][0] == "orders_feed Prod"
-    else:
-        assert workspaces["staging.example.com"] == ["orders_feed Staging", staging_cfg] and "noqa" not in text
+    configs = _settings_json(p)
+    assert list(configs) == ["dev", "staging", "prod"]
+    assert configs["staging"]["CATALOG_NAME"] == "rag_staging" and configs["staging"]["SCOPE"] == "orders_feed-staging"
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/common"], cwd=p,
                        env={**os.environ, "PYTHONPATH": str(p / "src")}, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr

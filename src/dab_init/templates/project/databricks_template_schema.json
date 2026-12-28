@@ -280,31 +280,24 @@
       "order": 30,
       "skip_prompt_if": {}
     },
-    "config_name": {
-      "type": "string",
-      "default": "{{.project_name}}",
-      "description": "Name shown in the settings' environment names",
-      "order": 32,
-      "skip_prompt_if": {}
-    },
     "dev_scope": {
       "type": "string",
       "default": "{{.project_name}}-dev",
-      "description": "Secret scope of dev in common/settings.py",
+      "description": "Secret scope of dev in config/settings.json",
       "order": 35,
       "skip_prompt_if": {}
     },
     "prod_scope": {
       "type": "string",
       "default": "{{.project_name}}-prod",
-      "description": "Secret scope of prod in common/settings.py",
+      "description": "Secret scope of prod in config/settings.json",
       "order": 36,
       "skip_prompt_if": {}
     },
     "staging_scope": {
       "type": "string",
       "default": "{{.project_name}}-staging",
-      "description": "Secret scope of staging in common/settings.py",
+      "description": "Secret scope of staging in config/settings.json",
       "order": 37,
       "skip_prompt_if": {}
     },

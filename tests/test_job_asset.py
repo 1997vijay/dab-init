@@ -13,11 +13,11 @@ def _job(out, name="orders_daily"):
     return load_yaml(out / "resources" / f"{name}.job.yml")["resources"]["jobs"][name]
 
 
-def test_notebook_job_passes_nothing(render):
-    # Settings() finds the target's values itself, so the job needs no parameters and no bundle variables.
+def test_notebook_job_passes_its_environment(render):
+    # Settings(spark) reads the job parameter env; without it a prod job would quietly use dev's values.
     out = render("job", BASE)
     job = _job(out)
-    assert "parameters" not in job
+    assert job["parameters"] == [{"name": "env", "default": "${bundle.target}"}]
     assert "${var." not in (out / "resources" / "orders_daily.job.yml").read_text(encoding="utf-8")
     (task,) = job["tasks"]
     assert task["notebook_task"]["notebook_path"] == "../src/orders_daily.py"
@@ -40,11 +40,12 @@ def test_python_file_job_on_serverless(render):
     job = _job(out)
     (task,) = job["tasks"]
     assert task["spark_python_task"]["python_file"] == "../src/orders_daily.py"
-    assert "parameters" not in task["spark_python_task"]
+    # A Python file gets arguments, not widgets, so the task passes it and the file hands it to Settings.
+    assert task["spark_python_task"]["parameters"] == ["--env", "${bundle.target}"] and "parameters" not in job
     assert task["environment_key"] == "default"
     assert job["environments"][0]["spec"]["environment_version"] == "5"
     text = (out / "src" / "orders_daily.py").read_text(encoding="utf-8")
-    assert "settings = Settings(spark)" in text and "argv" not in text and "# Databricks notebook source" not in text
+    assert "settings = Settings(spark, env_override=args.env)" in text and "# Databricks notebook source" not in text
     assert "SCHEMA_NAME" not in text and "settings.table" not in text
 
 

@@ -434,50 +434,70 @@ def cmd_add_common(project: Path, force: bool) -> int:
     package = _package(project)
     bundle = _read_bundle(project) if proj.bundle_file(project) else None
     answers = _common_answers(package, bundle, _bundle_name(bundle, project))
+    values = Path("src") / package / "config" / "settings.json"
+    kept = (project / values).is_file()
     with _Rendered("common", answers) as out:
+        if kept:                                # your own values live here: not even --force replaces them
+            (out / values).unlink()
         if not confirm_write(_planned([(out, project)], force), [("package", package)]):
             return 0
         report = _place([(out, project)], force)
     _print_report(report)
-    _print_settings(package, answers, bundle is not None)
+    if kept:
+        print(f"\nKept your {values.as_posix()}. In databricks.yml the values are:")
+    _print_settings(package, answers, bundle)
     return 0
 
 
 def _common_answers(package: str, bundle: dict | None, bundle_name: str) -> dict[str, str]:
-    """What common/settings.py needs: dev's and prod's workspace, catalog and secret scope."""
+    """What config/settings.json needs: each environment's catalog and secret scope."""
     targets = dict(_settings_targets(bundle, bundle_name))
     declared = {k: t for k, t in (((bundle or {}).get("targets")) or {}).items() if isinstance(t, dict)}
     dev = next(iter(targets))
     prod = "prod" if "prod" in targets else next((k for k, t in declared.items() if t.get("mode") == "production"),
                                                  None)
-    answers = {"package_name": package, "config_name": bundle_name}
+    answers = {"package_name": package}
     for env, name in (("dev", dev), ("prod", prod)):
         values = (targets.get(name) if name else None) or {
             "catalog": f"<{env}-catalog>", "secret_scope": f"<{env}-secret-scope>"}
-        answers |= {f"{env}_host": (_host(bundle, name) if name else None) or f"<{env}-workspace-host>",
-                    f"{env}_catalog": values["catalog"], f"{env}_scope": values["secret_scope"]}
+        answers |= {f"{env}_catalog": values["catalog"], f"{env}_scope": values["secret_scope"]}
     staging = targets.get("staging")
     answers["include_staging"] = "yes" if staging else "no"
     if staging:
-        answers |= {"staging_host": _host(bundle, "staging") or "<staging-workspace-host>",
-                    "staging_catalog": staging["catalog"], "staging_scope": staging["secret_scope"]}
+        answers |= {"staging_catalog": staging["catalog"], "staging_scope": staging["secret_scope"]}
     return answers
 
 
-def _print_settings(package: str, answers: dict[str, str], from_bundle: bool) -> None:
-    where = "filled in from databricks.yml" if from_bundle else "to fill in (no databricks.yml found)"
-    print(f"\nSettings(spark) reads _DEV_CONFIG / _PROD_CONFIG in src/{package}/common/settings.py, {where}:")
+def _print_settings(package: str, answers: dict[str, str], bundle: dict | None) -> None:
+    where = "filled in from databricks.yml" if bundle is not None else "to fill in (no databricks.yml found)"
+    print(f"\nSettings(spark) reads src/{package}/config/settings.json, {where}:")
     envs = ("dev", "staging", "prod") if answers.get("include_staging") == "yes" else ("dev", "prod")
     for env in envs:
         print(f"  {env}: catalog {answers[env + '_catalog']}, secret scope {answers[env + '_scope']}")
-    hosts = {env: re.sub(r"^https?://|/+$", "", answers[env + "_host"]) for env in envs}
-    shared = [env for env in envs if list(hosts.values()).count(hosts[env]) > 1]
-    if shared:
-        print(f"  {' and '.join(shared)} share one workspace: _WORKSPACE_MAP lists it more than once and Python keeps "
-              f"the last line, so Settings(spark) gives {shared[-1]}'s values there unless you pass env_override.")
-    else:
-        print("  The workspace URL picks the config (_WORKSPACE_MAP).")
-    print("Keep the values in step with databricks.yml.")
+    print("Keep it in step with databricks.yml, and commit the config folder with the code.")
+    others = [name for name in (bundle or {}).get("targets") or {} if name not in envs]
+    if others:
+        print(f"It has no values for the target {', '.join(others)}: add a block with that name, or Settings fails there.")
+    silent = [key for key, job in _jobs(bundle).items() if key != SETUP_JOB and not _passes_env(job)]
+    if silent:
+        print(f"\nThe environment is the job parameter env, and dev without it. {', '.join(silent)} does not pass env, so "
+              "with Settings it would use dev's values in prod too. Add to the job:\n"
+              "      parameters:\n        - name: env\n          default: ${bundle.target}\n"
+              "A Python-file task takes parameters: [\"--env\", \"${bundle.target}\"] and Settings(spark, env_override=...).")
+
+
+def _passes_env(job: object) -> bool:
+    """Whether a job hands its environment to the code: a job parameter env, or --env / env on a task."""
+    if not isinstance(job, dict):
+        return False
+    if any(isinstance(p, dict) and p.get("name") == "env" for p in job.get("parameters") or []):
+        return True
+    for task in (t for t in job.get("tasks") or [] if isinstance(t, dict)):
+        if "env" in ((task.get("notebook_task") or {}).get("base_parameters") or {}):
+            return True
+        if any(str(p).split("=")[0] == "--env" for p in (task.get("spark_python_task") or {}).get("parameters") or []):
+            return True
+    return False
 
 
 def _own_schema(bundle: dict) -> tuple[str, dict] | None:
@@ -686,7 +706,10 @@ def cmd_add_job(name: str, project: Path, force: bool) -> int:
         report = _place(pairs, force)
     _print_report(report)
     if needs_common:
-        _print_settings(package, common, bundle is not None)
+        _print_settings(package, common, bundle)
+    elif not (project / "src" / package / "config" / "settings.json").is_file():
+        print(f"\nThis project's src/{package}/common/settings.py is older and ignores the job's env. To move its values to "
+              "config/settings.json: dab-init add common --force")
     print(f"\nTry it: databricks bundle deploy -t dev, then databricks bundle run -t dev {name}")
     return 0
 

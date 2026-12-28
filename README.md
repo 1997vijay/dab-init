@@ -13,7 +13,7 @@ CLI's `default-python` template. On top of the bundle it writes:
 - **`docs/CICD_SETUP.md`**: the one-time setup (service principals, grants, GitHub environments, sign-in),
   filled in with your project's names and values.
 - **`src/<package>/common/`**: a logger, Spark/dbutils helpers and `Settings(spark)`, which picks the dev,
-  staging or prod catalog and secret scope by itself. Notebooks and jobs pass no parameters.
+  staging or prod values from `config/settings.json`. Notebooks need no widgets: the job passes its environment.
 - Offline tests, an optional sample job and Lakeflow pipeline, and `AGENTS.md` for coding agents.
 
 It never deploys, never edits your `databricks.yml` and never pushes to GitHub.
@@ -185,8 +185,10 @@ after three tries the command stops without writing anything.
   - if you choose staging and the bundle has no `staging` target, prints one to paste.
 - **`add common`**:
   - asks which package when there are several;
-  - fills `settings.py` from the targets in `databricks.yml`, staging included;
-  - `--force` moves an older dab-init project to the current `settings.py`.
+  - fills `config/settings.json` from the targets in `databricks.yml`, staging included;
+  - names the jobs that don't pass `env` yet, with the YAML to paste;
+  - `--force` moves an older dab-init project to `config/settings.json`. Copy values you added to the
+    old `settings.py` over first. An existing `settings.json` is never replaced.
 - **`add catalog`**:
   - asks for the schemas, your team's group and an optional read-only group;
   - writes `src/setup_catalog.py`, its job and its tests, with grants for each target the bundle has;
@@ -228,6 +230,7 @@ my_project/
 │   └── my_project_etl.pipeline.yml  the Lakeflow pipeline (optional)
 ├── src/
 │   ├── my_project/common/         logger.py, runtime.py, settings.py
+│   ├── my_project/config/         settings.json: each environment's catalog, secret scope and your own values
 │   ├── setup_catalog.py           SCHEMAS, the grants per environment, and the class that applies them
 │   └── my_project_job.py          the job's notebook or Python file
 ├── tests/                         offline tests (tests/common runs without a workspace)
@@ -286,9 +289,16 @@ _PROD_GRANTS = {
 
 ### Settings in your code
 
-`src/<package>/common/settings.py` holds one dict per environment (`_DEV_CONFIG`, `_PROD_CONFIG`, and
-`_STAGING_CONFIG` with staging), filled in from `databricks.yml`, and `_WORKSPACE_MAP`, which picks one from the
-workspace URL:
+`src/<package>/config/settings.json` has one block per environment, filled in from `databricks.yml`:
+
+```json
+{
+  "dev":  {"client_id_key": "client-id", "client_secret_key": "client-secret", "CATALOG_NAME": "sales_dev", "ENV": "dev", "SCOPE": "sales-dev"},
+  "prod": {"client_id_key": "client-id", "client_secret_key": "client-secret", "CATALOG_NAME": "sales", "ENV": "prod", "SCOPE": "sales-prod"}
+}
+```
+
+`Settings(spark)` gives you the block of the environment the code runs in. The code is the same in every project:
 
 ```python
 from my_project.common import Settings
@@ -299,8 +309,11 @@ settings.CLIENT_ID, settings.CLIENT_SECRET       # read from the environment's s
 dbutils.secrets.get(settings.SCOPE, "api-key")
 ```
 
-Every key in a dict becomes an attribute, so add your own. When environments share one workspace, the map
-lists that host more than once and Python keeps the last line: pass `env_override` there.
+- **Your own values:** every key in a block becomes an attribute, so add a schema or a volume to each environment. Put
+  names in it, never secret values.
+- **Which environment:** the job parameter `env`, and dev when there is none, as in a notebook opened by hand. Notebooks
+  need no widgets. The jobs dab-init writes pass `env: ${bundle.target}`; a job without it uses dev's values, in prod too.
+- **Shared workspace:** dev and prod can live in the same one, because the workspace doesn't decide.
 
 ### GitHub sign-in
 
@@ -351,7 +364,6 @@ uv build                                         # dist/dab_init-<version>-py3-n
 
 - The project template keeps copies of the common, job and workflows templates.
   `scripts/sync_templates.py --check`, which also runs as a test, fails when they differ.
-- `tests/golden/common_settings.py.txt` is the exact `settings.py` that `add common` writes without a bundle.
 - Set `DAB_INIT_YAML_SAMPLES` to a folder of bundle YAML templates to cross-check the built-in YAML reader
   against PyYAML.
 - For a new version, raise `__version__` in `src/dab_init/__init__.py`.

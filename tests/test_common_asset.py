@@ -1,7 +1,6 @@
 """common asset: logger, runtime and settings from the user's Scripts_New, adapted to bundles."""
 
-from pathlib import Path
-
+import json
 import os
 import subprocess
 import sys
@@ -11,6 +10,7 @@ def test_common_lands_in_the_package(render):
     out = render("common", {"package_name": "orders_feed"})
     for f in ("__init__.py", "logger.py", "runtime.py", "settings.py"):
         assert (out / "src" / "orders_feed" / "common" / f).is_file(), f
+    assert (out / "src" / "orders_feed" / "config" / "settings.json").is_file()
     assert (out / "tests" / "common" / "test_settings.py").is_file()
     assert (out / "tests" / "common" / "test_logger.py").is_file()
 
@@ -23,12 +23,33 @@ def test_generated_common_tests_pass(render):
     assert " passed" in r.stdout
 
 
-def test_settings_is_the_users_script_line_for_line(render):
-    # The user's own settings.py: only the per-project values differ (placeholders here, with no bundle to read),
-    # plus `from exc` on the RuntimeError so the project's lint passes. tests/golden holds the expected file.
-    text = (render("common", {"package_name": "orders_feed"}) / "src/orders_feed/common/settings.py").read_text(
-        encoding="utf-8")
-    assert text == (Path(__file__).parent / "golden" / "common_settings.py.txt").read_text(encoding="utf-8")
+def test_settings_json_holds_the_values_and_settings_py_holds_none(render):
+    out = render("common", {"package_name": "orders_feed", "dev_catalog": "sales_dev", "prod_catalog": "sales",
+                            "dev_scope": "sales-dev", "prod_scope": "sales-prod"})
+    configs = json.loads((out / "src/orders_feed/config/settings.json").read_text(encoding="utf-8"))
+    keys = {"client_id_key": "client-id", "client_secret_key": "client-secret"}
+    assert configs == {"dev": {**keys, "CATALOG_NAME": "sales_dev", "ENV": "dev", "SCOPE": "sales-dev"},
+                       "prod": {**keys, "CATALOG_NAME": "sales", "ENV": "prod", "SCOPE": "sales-prod"}}
+    # The code is the same file in every project; nothing in it names one.
+    code = (out / "src/orders_feed/common/settings.py").read_text(encoding="utf-8")
+    assert "sales" not in code and "orders_feed" not in code
+    assert code == (render("common", {"package_name": "other"}) / "src/other/common/settings.py").read_text(encoding="utf-8")
+
+
+def test_staging_is_one_more_block(render):
+    out = render("common", {"package_name": "orders_feed", "include_staging": "yes", "staging_catalog": "stg"})
+    configs = json.loads((out / "src/orders_feed/config/settings.json").read_text(encoding="utf-8"))
+    assert list(configs) == ["dev", "staging", "prod"]
+    assert (configs["staging"]["CATALOG_NAME"], configs["staging"]["ENV"]) == ("stg", "staging")
+
+
+def test_a_missing_settings_file_does_not_break_the_logger(render):
+    # A folder that was not committed or deployed must not stop code that only needs the logger.
+    out = render("common", {"package_name": "orders_feed"})
+    (out / "src/orders_feed/config/settings.json").unlink()
+    r = subprocess.run([sys.executable, "-c", "from orders_feed.common import DBRXLogger; DBRXLogger()"], cwd=out,
+                       env={**os.environ, "PYTHONPATH": str(out / "src")}, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
 
 
 def test_common_has_no_workspace_or_secret_names(render):

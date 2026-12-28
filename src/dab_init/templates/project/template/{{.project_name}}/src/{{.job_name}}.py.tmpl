@@ -4,8 +4,8 @@
 # MAGIC %md
 # MAGIC # {{.job_name}}
 # MAGIC Run by the `{{.job_name}}` job (`resources/{{.job_name}}.job.yml`), or by hand while you write it.
-# MAGIC `Settings(spark)` picks dev or prod by itself (`_DEV_CONFIG` / `_PROD_CONFIG` in
-# MAGIC `src/{{.package_name}}/common/settings.py`), so there is nothing to pass.
+# MAGIC `Settings(spark)` takes the values of the job's environment from `src/{{.package_name}}/config/settings.json`, and
+# MAGIC dev's when you run it by hand.
 
 # COMMAND ----------
 
@@ -32,16 +32,22 @@ logger.info(f"{daily.count()} days of trips")
 {{- else -}}
 """{{.job_name}}: run by the {{.job_name}} job (resources/{{.job_name}}.job.yml).
 
-Settings(spark) picks dev or prod by itself (_DEV_CONFIG / _PROD_CONFIG in common/settings.py).
+The job passes its environment as --env; Settings takes that environment's values from config/settings.json.
 """
+
+import argparse
 
 from {{.package_name}}.common import DBRXLogger, Settings
 from {{.package_name}}.common.runtime import get_spark
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--env", default="dev", help="the environment: the bundle target that runs this")
+    args = parser.parse_args()
+
     spark = get_spark()
-    settings = Settings(spark)
+    settings = Settings(spark, env_override=args.env)
     logger = DBRXLogger().get_logger()
     logger.info(f"{settings.ENV}: catalog {settings.CATALOG_NAME}, secret scope {settings.SCOPE}")
 

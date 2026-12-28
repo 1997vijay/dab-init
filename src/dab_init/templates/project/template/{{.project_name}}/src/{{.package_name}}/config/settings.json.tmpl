@@ -1,0 +1,25 @@
+{
+  "dev": {
+    "client_id_key": "client-id",
+    "client_secret_key": "client-secret",
+    "CATALOG_NAME": "{{.dev_catalog}}",
+    "ENV": "dev",
+    "SCOPE": "{{.dev_scope}}"
+  },
+{{- if eq .include_staging "yes"}}
+  "staging": {
+    "client_id_key": "client-id",
+    "client_secret_key": "client-secret",
+    "CATALOG_NAME": "{{.staging_catalog}}",
+    "ENV": "staging",
+    "SCOPE": "{{.staging_scope}}"
+  },
+{{- end}}
+  "prod": {
+    "client_id_key": "client-id",
+    "client_secret_key": "client-secret",
+    "CATALOG_NAME": "{{.prod_catalog}}",
+    "ENV": "prod",
+    "SCOPE": "{{.prod_scope}}"
+  }
+}
