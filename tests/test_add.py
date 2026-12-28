@@ -10,7 +10,7 @@ import sys
 import pytest
 from helpers import load_yaml
 
-from dab_init import cli
+from dab_init import cli, ui
 from dab_init.checklist import checklist
 
 # A project shaped like CLI 1.25 default-python's (that template calls workspace APIs while rendering, so the
@@ -153,7 +153,9 @@ def answers(monkeypatch):
         return default
 
     monkeypatch.setattr(cli, "ask", fake_ask)
-    return given
+    yield given
+    long = [prompt for prompt, _, _ in given.asked if len(prompt.split(" (")[0]) >= ui.LABEL_WIDTH]
+    assert not long                                                  # the answers would not form a column
 
 
 def run(*args):
@@ -210,7 +212,7 @@ def test_existing_workflow_files_are_skipped_then_forced(dp_project, answers, ca
     assert dev.read_text(encoding="utf-8") == "edited by the team\n"
     assert run("workflows", "--project", dp_project, "--force") == 0
     out = capsys.readouterr().out
-    assert out.index("Replacing") < out.index("Wrote")
+    assert out.index("deploy-dev.yml (replaced: --force)") < out.index("Wrote")
     assert "vars.DATABRICKS_CLIENT_ID" in dev.read_text(encoding="utf-8")
     assert own.read_text(encoding="utf-8") == "mine\n"
 
@@ -242,11 +244,11 @@ def test_add_workflows_asks_how_github_signs_in(dp_project, answers, capsys):
     _git_init(dp_project)
     assert run("workflows", "--project", dp_project) == 0
     out = capsys.readouterr().out
-    asked = next((d, c) for p, d, c in answers.asked if "sign in" in p.lower())
+    asked = next((d, c) for p, d, c in answers.asked if "sign-in" in p.lower())
     assert asked == ("secret", ["secret", "oidc"])
     dev = (dp_project / ".github/workflows/deploy-dev.yml").read_text(encoding="utf-8")
     assert "oauth-m2m" in dev and "DATABRICKS_CLIENT_SECRET" in out and "federation" not in out
-    answers["sign in"] = "oidc"
+    answers["sign-in"] = "oidc"
     assert run("workflows", "--project", dp_project, "--force") == 0
     out = capsys.readouterr().out
     assert "github-oidc" in (dp_project / ".github/workflows/deploy-dev.yml").read_text(encoding="utf-8")
@@ -473,7 +475,7 @@ def _pasted_variables(out):
 
 
 AI_GATEWAY_ORDER = ["providers", "anthropic chat model", "openai chat model", "primary", "anthropic api key",
-                    "openai api key", "schema", "chat service name", "chat requests", "embedding service (openai)",
+                    "openai api key", "schema", "chat service name", "chat requests", "add an embedding service? (openai)",
                     "embedding model", "embedding service name", "embedding requests", "group", "write these files"]
 
 
@@ -499,7 +501,7 @@ def test_add_ai_gateway_gives_each_developer_their_own_services(dp_project, answ
 
 def test_add_ai_gateway_asks_everything_in_order(dp_project, answers):
     answers["providers"] = "both"
-    answers["embedding service (openai)"] = "yes"
+    answers["add an embedding service"] = "yes"
     assert run("ai-gateway", "--project", dp_project) == 0
     prompts = [q[0].lower() for q in answers.asked]
     assert len(prompts) == len(AI_GATEWAY_ORDER), prompts
@@ -524,7 +526,7 @@ def test_add_ai_gateway_writes_the_answers(dp_project, answers, capsys):
     assert chat["model_service_id"] == "${var.ai_service_prefix}legacy_app_chat"     # empty outside dev
     assert chat["grants"][0]["principal"] == 'data "eng" team'
     assert set(res["model_services"]) == {"chat", "embedding"}
-    assert out.index("About to write:") < out.index("Wrote:")
+    assert out.index("About to write:") < out.index("Wrote 1 file")
     for text in ("openai_api_key", "anthropic_api_key", "<catalog>.genai", "Catalog Explorer", "ai-gateway/mlflow/v1",
                  "legacy_app_chat", "CREATE_TABLE", "bundle summary", "engine: direct"):
         assert text in out, text
@@ -555,7 +557,7 @@ def test_add_ai_gateway_no_writes_nothing(dp_project, answers, capsys):
     answers["write these files"] = "no"
     assert run("ai-gateway", "--project", dp_project) == 0
     out = capsys.readouterr().out
-    assert "Nothing was written." in out and "Wrote:" not in out and "Next steps" not in out
+    assert "Nothing was written." in out and "Wrote" not in out and "Next steps" not in out
     assert not (dp_project / "resources/ai_gateway.yml").exists()
     assert _sha(dp_project / "databricks.yml") == before
 
@@ -624,7 +626,7 @@ def test_add_genie_writes_the_space_and_the_tool(dp_project, answers, capsys):
     assert space["serialized_space"]["data_sources"]["tables"] == [{"identifier": "${var.catalog}.${var.schema}.orders"}]
     assert cfg["targets"]["prod"]["resources"]["genie_spaces"]["orders_analyst"]["permissions"] == [
         {"group_name": "BI users", "level": "CAN_RUN"}]
-    assert out.index("About to write:") < out.index("Wrote:")
+    assert out.index("About to write:") < out.index("Wrote 2 files")
     for text in ("lookup", "warehouse: Team Warehouse", "genie_sync.py", "[dev", "SELECT", "engine: direct",
                  "BI users"):
         assert text in out, text
@@ -1146,3 +1148,13 @@ def test_moving_leaves_other_text_and_line_endings_alone(old_layout, answers):
     assert run("common", "--project", old_layout, "--force") == 0
     assert (old_layout / "src/other.py").read_bytes() == note.replace(b"src/legacy_app/common", b"src/common")
     assert "legacy_app.common" in (old_layout / ".venv/lib/site.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("args", "rel"), [(("ai-gateway",), "resources/ai_gateway.yml"), (("genie", "orders"), "tools/genie_sync.py")])
+def test_a_file_that_force_replaces_is_named_before_the_question(dp_project, answers, capsys, args, rel):
+    answers["Tables"] = "orders"
+    _make(dp_project, {rel: "# mine\n"})
+    answers["Write these files?"] = "no"
+    assert run(*args, "--project", dp_project, "--force") == 0
+    out = capsys.readouterr().out
+    assert f"{rel} (replaced: --force)" in out.replace("\\", "/") and (dp_project / rel).read_text(encoding="utf-8") == "# mine\n"

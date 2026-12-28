@@ -4,7 +4,7 @@
     "project_name": {
       "type": "string",
       "default": "my_project",
-      "description": "Unique name for this project",
+      "description": "Project name (lowercase letters, digits and underscores)",
       "order": 1,
       "pattern": "^[a-z][a-z0-9_]*$",
       "pattern_match_failure_message": "Use lowercase letters, digits and underscores, starting with a letter."
@@ -16,7 +16,7 @@
         "yes",
         "no"
       ],
-      "description": "Include a job that runs a notebook?",
+      "description": "Include a sample job? (a notebook and the job that runs it)",
       "order": 2
     },
     "include_pipeline": {
@@ -26,7 +26,7 @@
         "yes",
         "no"
       ],
-      "description": "Include a Lakeflow declarative pipeline?",
+      "description": "Include a Lakeflow pipeline?",
       "order": 3
     },
     "serverless": {
@@ -46,7 +46,7 @@
         "uv",
         "pip"
       ],
-      "description": "Package manager (uv, pip)",
+      "description": "Package manager",
       "order": 5
     },
     "dev_host": {
@@ -84,7 +84,7 @@
         "yes",
         "no"
       ],
-      "description": "Deploy a staging workspace from the staging branch?",
+      "description": "Add a staging environment? (merges to a staging branch deploy a staging workspace)",
       "order": 10
     },
     "staging_host": {
@@ -118,7 +118,7 @@
     "developers_group": {
       "type": "string",
       "default": "data-engineers",
-      "description": "Your team's group: full use of dev, read-only in prod",
+      "description": "Your team's group (full use of dev, read-only in prod)",
       "order": 13,
       "pattern": "^[^`\\\"\\\\]+$",
       "pattern_match_failure_message": "A group name without backticks, quotes or backslashes."
@@ -130,7 +130,7 @@
         "yes",
         "no"
       ],
-      "description": "Create the catalogs, schemas, volumes and grants with a setup job?",
+      "description": "Create catalogs with a setup job? (the catalogs, schemas, volumes and grants of each environment)",
       "order": 14
     },
     "schemas": {
@@ -151,7 +151,7 @@
     "readers_group": {
       "type": "string",
       "default": "none",
-      "description": "Read-only group for the last schema in prod (none: no such group)",
+      "description": "Read-only group (reads the last schema in prod; none: no such group)",
       "order": 16,
       "pattern": "^[^`\\\"\\\\]+$",
       "pattern_match_failure_message": "A group name without backticks, quotes or backslashes.",
@@ -170,7 +170,7 @@
         "yes",
         "no"
       ],
-      "description": "Add a volume for files, in the project's own schema?",
+      "description": "Add a volume for files? (in the project's own schema)",
       "order": 17,
       "skip_prompt_if": {
         "properties": {
@@ -198,7 +198,7 @@
     "volumes": {
       "type": "string",
       "default": "{{if and (eq .setup_catalog \"yes\") (eq .include_volume \"yes\")}}{{index ((regexp \" *, *\").Split .schemas -1) 0}}.{{.volume_name}}{{else}}none{{end}}",
-      "description": "Volumes to create, as schema.volume (comma-separated, for example {{index ((regexp \" *, *\").Split .schemas -1) 0}}.landing,{{index ((regexp \" *, *\").Split .schemas -1) 0}}.checkpoint; none: no volumes)",
+      "description": "Volumes to create (as schema.volume, comma-separated, for example {{index ((regexp \" *, *\").Split .schemas -1) 0}}.landing,{{index ((regexp \" *, *\").Split .schemas -1) 0}}.checkpoint; none: no volumes)",
       "pattern": "^(none|[A-Za-z_][A-Za-z0-9_]*\\.[a-z][a-z0-9_]*( *, *[A-Za-z_][A-Za-z0-9_]*\\.[a-z][a-z0-9_]*)*)$",
       "pattern_match_failure_message": "Write schema.volume, for example raw.landing,raw.checkpoint, or none.",
       "order": 19,
@@ -213,7 +213,7 @@
     "dev_branch": {
       "type": "string",
       "default": "develop",
-      "description": "Branch whose merges deploy the dev workspace (main deploys prod)",
+      "description": "Dev branch (merges to it deploy dev, merges to main deploy prod)",
       "order": 20,
       "pattern": "^[A-Za-z0-9._/-]+$",
       "pattern_match_failure_message": "A git branch name, for example develop."
@@ -225,7 +225,7 @@
         "yes",
         "no"
       ],
-      "description": "Run lint, tests and a dev plan on pull requests?",
+      "description": "Check pull requests? (lint, tests and a dev plan)",
       "order": 21
     },
     "ci_auth": {
@@ -235,7 +235,7 @@
         "secret",
         "oidc"
       ],
-      "description": "How GitHub Actions signs in to Databricks: secret (an OAuth secret of the deploy service principal, stored in GitHub) or oidc (a federation policy; needs a Databricks account admin)",
+      "description": "GitHub sign-in to Databricks (secret: an OAuth secret stored in GitHub; oidc: a federation policy, needs a Databricks account admin)",
       "order": 22
     },
     "package_name": {

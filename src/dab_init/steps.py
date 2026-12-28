@@ -14,7 +14,7 @@ from pathlib import Path
 TEMPLATES = Path(__file__).resolve().parent / "templates"
 MIN_CLI = (1, 20, 0)
 CLI_INSTALL = "https://docs.databricks.com/dev-tools/cli/install.html"
-SIGN_IN = "Sign in first: databricks auth login --host <workspace-url>, or pass --profile <name>."
+SIGN_IN = "Sign in first: `databricks auth login --host <workspace-url>`, or pass `--profile <name>`."
 
 
 class StepError(Exception):
@@ -46,8 +46,22 @@ def _offline_env(folder: Path) -> dict[str, str]:
     return env
 
 
-def render_template(name: str, answers: dict | None, out_dir: Path, *, interactive: bool = False,
-                    profile: str | None = None, offline: bool = False, run=subprocess.run) -> Path:
+def signed_in_host(profile: str | None = None, run=subprocess.run) -> str:
+    """The URL of the workspace the Databricks CLI signs in to. Asks the workspace, so an expired sign-in shows here."""
+    cmd = [databricks(), "auth", "describe", "--output", "json"] + (["--profile", profile] if profile else [])
+    try:
+        proc = run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=120)
+        found = json.loads(proc.stdout or "{}")
+    except (ValueError, subprocess.TimeoutExpired):
+        found = {}
+    host = (found.get("details") or {}).get("host") or ""
+    if not host or found.get("status") != "success":
+        raise StepError(f"Not signed in to {host or 'a Databricks workspace'}.\n{SIGN_IN}")
+    return host.rstrip("/")
+
+
+def render_template(name: str, answers: dict | None, out_dir: Path, *, profile: str | None = None, offline: bool = False,
+                    run=subprocess.run) -> Path:
     """Run `databricks bundle init` with one of dab-init's templates into an empty folder. offline: render
     without the user's credentials (only for templates that call no workspace helper)."""
     out_dir = Path(out_dir)
@@ -58,23 +72,19 @@ def render_template(name: str, answers: dict | None, out_dir: Path, *, interacti
         cmd += ["--profile", profile]
     out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        if interactive:
-            proc = run(cmd)
-            output = ""
-        else:
-            with tempfile.TemporaryDirectory(prefix="dab-init ") as tmp:
-                config = Path(tmp) / "answers.json"
-                config.write_text(json.dumps(answers or {}), encoding="utf-8")
-                extra = {"env": _offline_env(Path(tmp))} if offline else {}
-                proc = run(cmd + ["--config-file", str(config)], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", stdin=subprocess.DEVNULL, timeout=600, **extra)
-            output = "\n".join(part for part in (proc.stderr, proc.stdout) if part)
+        with tempfile.TemporaryDirectory(prefix="dab-init ") as tmp:
+            config = Path(tmp) / "answers.json"
+            config.write_text(json.dumps(answers or {}), encoding="utf-8")
+            extra = {"env": _offline_env(Path(tmp))} if offline else {}
+            proc = run(cmd + ["--config-file", str(config)], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", stdin=subprocess.DEVNULL, timeout=600, **extra)
+        output = "\n".join(part for part in (proc.stderr, proc.stdout) if part)
     except FileNotFoundError:
         raise StepError(f"Databricks CLI not found. Install it: {CLI_INSTALL}") from None
     except subprocess.TimeoutExpired:
         raise StepError("databricks bundle init did not finish within 10 minutes.") from None
     if proc.returncode != 0:
-        raise StepError(_render_failure(output, interactive, offline))
+        raise StepError(_render_failure(output, offline))
     _drop_compiled_python(out_dir)
     return out_dir
 
@@ -92,16 +102,14 @@ _AUTH_ERRORS = re.compile(r"cannot configure default credentials|default auth|pr
                           r"no configuration file found|authentication is required", re.I)
 
 
-def _render_failure(output: str, interactive: bool, offline: bool = False) -> str:
+def _render_failure(output: str, offline: bool = False) -> str:
     lines = [line for line in output.strip().splitlines() if line.strip()][-10:]
     if lines:
         message = "databricks bundle init failed:\n  " + "\n  ".join(lines)
     else:
-        message = "databricks bundle init failed" + (" (its error is shown above)." if interactive else ".")
+        message = "databricks bundle init failed."
     if _AUTH_ERRORS.search(output) and not offline:
         message += "\n" + SIGN_IN
-    elif interactive:
-        message += "\nIf the error is about credentials: " + SIGN_IN
     return message
 
 

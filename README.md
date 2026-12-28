@@ -3,8 +3,8 @@
 Start a Databricks bundle project with CI/CD, shared settings code and tests ready, or add those pieces to a
 project you already have.
 
-dab-init wraps `databricks bundle init` with its own templates, so its questions work like the ones in the
-CLI's `default-python` template. On top of the bundle it writes:
+dab-init asks a few questions, each with a default you can take with Enter, and creates the bundle with
+`databricks bundle init`. On top of the bundle it writes:
 
 - **GitHub Actions workflows**: a push to `develop` deploys dev and a push to `main` deploys prod. An optional
   `staging` branch deploys a staging workspace. Prod and staging show the plan and deploy exactly that plan.

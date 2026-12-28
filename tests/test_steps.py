@@ -82,10 +82,10 @@ def test_render_template_passes_answers_through_a_config_file(spaced_tmp):
     assert fake.seen_config == {"job_name": "daily"}
 
 
-def test_render_template_interactive_passes_no_config_file(spaced_tmp):
-    fake = FakeRun()
-    steps.render_template("project", None, spaced_tmp / "out", interactive=True, run=fake)
-    assert "--config-file" not in fake.calls[0]
+@pytest.mark.parametrize("found", ["", "not json", '{"status": "error", "details": {"host": "https://dev.example.com"}}', '{"details": {}}'])
+def test_signed_in_host_says_how_to_sign_in(found):
+    with pytest.raises(steps.StepError, match="databricks auth login --host"):
+        steps.signed_in_host(run=lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, found, ""))
 
 
 def test_render_template_leaves_out_compiled_python(spaced_tmp):

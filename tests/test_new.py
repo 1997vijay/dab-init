@@ -179,7 +179,7 @@ def test_new_retries_uv_sync_by_copying_files(cli_env, git_env, temp_root, confi
     assert new(spaced_tmp, config(), runner) == 0
     assert runner.calls == ["uv sync", "uv sync --link-mode=copy", "uv run --link-mode=copy pytest -q tests/common"]
     out = "".join(capsys.readouterr())
-    assert "Trying again with --link-mode=copy" in out and "Not everything finished" not in out
+    assert "Trying again with `--link-mode=copy`" in out and "Not everything finished" not in out
 
 
 def test_new_reports_a_failed_step_and_keeps_the_project(cli_env, git_env, temp_root, config, spaced_tmp, capsys):

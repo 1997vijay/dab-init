@@ -16,13 +16,13 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import __version__, project as proj
-from .checklist import checklist
-from .steps import CopyReport, StepError, copy_into, databricks, git, preflight, render_template
+from . import __version__, project as proj, questions, ui
+from .checklist import checklist, next_steps
+from .steps import CopyReport, StepError, copy_into, databricks, git, preflight, render_template, signed_in_host
 
 COMMANDS = """\
 Commands:
-  dab-init new [OUTPUT_DIR]   create a bundle project (prompts like `databricks bundle init`)
+  dab-init new [OUTPUT_DIR]   create a bundle project: it asks what you need
   dab-init add workflows      add the GitHub Actions branch flow to an existing bundle
   dab-init add common         add common/ (logger, runtime, settings) to an existing project
   dab-init add catalog        add the job that creates the catalog, schemas and grants per environment
@@ -59,16 +59,7 @@ targets:
 
 def ask(prompt: str, default: str, choices: list[str] | None = None) -> str:
     """Ask on the terminal; Enter (or no terminal) takes the default."""
-    hint = f" ({', '.join(choices)})" if choices else ""
-    while True:
-        try:
-            answer = input(f"{prompt}{hint} [{default}]: ").strip()
-        except EOFError:
-            answer = ""
-        answer = answer or default
-        if not choices or answer in choices:
-            return answer
-        print(f"  Choose one of: {', '.join(choices)}")
+    return ui.ask(prompt, default, choices)
 
 
 class GaveUp(Exception):
@@ -134,39 +125,39 @@ def ask_valid(prompt: str, default: str, check, choices: list[str] | None = None
         error = check(answer)
         if error is None:
             return answer
-        print(f"  {error}")
-    raise GaveUp(f"No valid answer for: {prompt}.")
+        ui.reject(error)
+    raise GaveUp(f"No valid answer for: {prompt.split(' (')[0]}.")
 
 
 def choose(prompt: str, suggestions: list[str], default: str, check) -> str:
     """A numbered list of suggestions; the answer is a number from the list or a typed name that check() accepts."""
-    print(f"{prompt}:\n  " + "  ".join(f"{n}) {s}" for n, s in enumerate(suggestions, 1)))
+    listed = ", ".join(f"{n} = {name}" for n, name in enumerate(suggestions, 1))
     for _ in range(3):
-        answer = ask(f"{prompt} (number or name)", default).strip()
+        answer = ask(f"{prompt} ({listed}, or type a name)", default).strip()
         if answer.isdigit():
             if 1 <= int(answer) <= len(suggestions):
+                ui.amend(prompt, suggestions[int(answer) - 1])
                 return suggestions[int(answer) - 1]
             error = f"Pick 1-{len(suggestions)}, or type a name."
         else:
             error = check(answer)
             if error is None:
                 return answer
-        print(f"  {error}")
-    raise GaveUp(f"No valid answer for: {prompt}.")
+        ui.reject(error)
+    raise GaveUp(f"No valid answer for: {prompt.split(' (')[0]}.")
 
 
 def confirm_write(files: list[str], answers: list[tuple[str, str]]) -> bool:
     """Show what is about to be written and ask once; nothing is written on "no"."""
-    print("\nAbout to write:")
-    for path in files:
-        print(f"  {path}")
+    ui.heading("About to write:")
+    ui.files(files)
     if answers:
-        print("With:")
-        for name, value in answers:
-            print(f"  {name}: {value}")
+        ui.heading("With:")
+        ui.pairs(answers)
+    ui.say()
     if ask("Write these files?", "yes", ["yes", "no"]) == "yes":
         return True
-    print("Nothing was written.")
+    ui.say("Nothing was written.")
     return False
 
 
@@ -182,13 +173,7 @@ def _show(path: Path) -> str:
 
 
 def _place(pairs: list[tuple[Path, Path]], force: bool) -> CopyReport:
-    """Copy rendered folders into place; with --force, list what will be replaced before writing anything."""
-    existing = [dst / p.relative_to(src) for src, dst in pairs if src.is_dir()
-                for p in sorted(src.rglob("*")) if p.is_file() and (dst / p.relative_to(src)).exists()]
-    if force and existing:
-        print("Replacing (--force):")
-        for path in existing:
-            print(f"  {_show(path)}")
+    """Copy rendered folders into place; confirm_write has shown what --force replaces."""
     report = CopyReport()
     for src, dst in pairs:
         if src.is_dir():
@@ -204,21 +189,20 @@ def _planned(pairs: list[tuple[Path, Path]], force: bool) -> list[str]:
     for src, dst in pairs:
         for p in (sorted(src.rglob("*")) if src.is_dir() else []):
             if p.is_file():
-                target = dst / p.relative_to(src)
-                note = "" if not target.exists() else " (replaced: --force)" if force else " (already there, kept)"
-                files.append(_show(target) + note)
+                files.append(_plan(dst / p.relative_to(src), force))
     return files
+
+
+def _plan(target: Path, force: bool) -> str:
+    return _show(target) + ("" if not target.exists() else " (replaced: --force)" if force else " (already there, kept)")
 
 
 def _print_report(report: CopyReport) -> None:
     if report.written:
-        print("Wrote:")
-        for path in report.written:
-            print(f"  {_show(path)}")
+        ui.done(f"Wrote {len(report.written)} file{'s' if len(report.written) != 1 else ''}.")
     if report.skipped:
-        print("Skipped, already there (run again with --force to replace exactly these):")
-        for path in report.skipped:
-            print(f"  {_show(path)}")
+        ui.note("Skipped, already there (run again with `--force` to replace exactly these):")
+        ui.files([_show(path) for path in report.skipped])
 
 
 class _Rendered:
@@ -240,7 +224,7 @@ def _read_bundle(project: Path) -> dict | None:
     try:
         return proj.bundle_with_resources(project)
     except StepError as exc:
-        print(f"Note: {exc}\n  Continuing with questions instead; the house-rule check is skipped.")
+        ui.note(f"Note: {exc}\n  Continuing with questions instead; the house-rule check is skipped.")
         return None
 
 
@@ -270,7 +254,7 @@ def _ask_host(label: str, default: str | None) -> str:
         parsed = urlparse(answer.strip())
         if parsed.scheme == "https" and parsed.netloc:
             return f"https://{parsed.netloc}"
-        print("  A workspace URL starts with https://, for example https://adb-123.4.azuredatabricks.net")
+        ui.reject("A workspace URL starts with https://, for example https://adb-123.4.azuredatabricks.net")
 
 
 def _catalog(bundle: dict | None, target: str) -> str | None:
@@ -286,16 +270,17 @@ def _print_missing_variables(bundle: dict | None, names: list[str], bundle_name:
     missing = proj.missing_variables(bundle or {}, names) if bundle is not None else names
     if not missing:
         return
-    print("\ndatabricks.yml needs these variables (dab-init never edits it; paste them):\nvariables:")
-    for name in missing:
-        print(VARIABLES[name].format(bundle=bundle_name, **values))
+    ui.say()
+    ui.note("databricks.yml needs these variables (dab-init never edits it; paste them):")
+    ui.block("\n".join(["variables:", *(VARIABLES[name].format(bundle=bundle_name, **values) for name in missing)]))
     per_target = [name for name in missing if name in PER_TARGET]
     if per_target:
-        print("and give each target its value:\ntargets:")
+        ui.say("and give each target its value:")
+        lines = ["targets:"]
         for index, target in enumerate(("dev", "prod")):
-            print(f"  {target}:\n    variables:")
-            for name in per_target:
-                print(f"      {name}: {PER_TARGET[name][index].format(bundle=bundle_name)}")
+            lines += [f"  {target}:", "    variables:"]
+            lines += [f"      {name}: {PER_TARGET[name][index].format(bundle=bundle_name)}" for name in per_target]
+        ui.block("\n".join(lines))
 
 
 WORKFLOW_ANSWERS = ("project_name", "dev_branch", "pr_checks", "ci_auth", "package_manager", "dev_host", "prod_host",
@@ -305,8 +290,9 @@ SETUP_JOB = "setup_catalog"
 SETUP_LISTS = "src/config/setup_catalog.json"
 SETTINGS = "src/config/settings.json"
 STAGING_QUESTION = "Deploy a staging workspace from the staging branch?"
-SIGN_IN_QUESTION = ("How do GitHub Actions sign in to Databricks? secret: an OAuth secret of each deploy service "
-                    "principal, stored in GitHub; oidc: a federation policy, needs a Databricks account admin")
+SIGN_IN_QUESTION = ("GitHub sign-in to Databricks (secret: an OAuth secret stored in GitHub; oidc: a federation policy, needs a "
+                    "Databricks account admin)")
+STAGING_QUESTION = "Add a staging environment? (merges to a staging branch deploy a staging workspace)"
 
 
 def _workflow_pairs(out: Path, project: Path, root: Path | None) -> list[tuple[Path, Path]]:
@@ -324,15 +310,15 @@ def _write_workflows(project: Path, root: Path | None, answers: dict, force: boo
 def cmd_add_workflows(project: Path, force: bool) -> int:
     project = Path(project).resolve()
     if proj.bundle_file(project) is None:
-        print(f"No databricks.yml in {project}: add workflows works on a bundle. Pass --project <bundle folder>.",
-              file=sys.stderr)
+        ui.error(f"No databricks.yml in {ui.whole(project)}: add workflows works on a bundle. Pass --project <bundle folder>.")
         return 2
     bundle = _read_bundle(project)
     if bundle is not None:
         missing = [t for t in ("dev", "prod") if t not in (bundle.get("targets") or {})]
         if missing:
-            print(f"databricks.yml has no {' or '.join(repr(t) for t in missing)} target: the workflows deploy "
-                  f"with -t dev and -t prod. Add the targets, for example:\n{TARGETS_YAML}", file=sys.stderr)
+            ui.error(f"databricks.yml has no {' or '.join(repr(t) for t in missing)} target: the workflows deploy "
+                     "with -t dev and -t prod. Add the targets, for example:")
+            ui.block(TARGETS_YAML)
             return 1
     name = _bundle_name(bundle, project)
     dev_host = _host(bundle, "dev") or _ask_host("Dev", None)
@@ -340,8 +326,8 @@ def cmd_add_workflows(project: Path, force: bool) -> int:
     dev_catalog = _catalog(bundle, "dev") or ask("Dev catalog", "dev")
     prod_catalog = _catalog(bundle, "prod") or ask("Prod catalog", "prod")
     manager = proj.package_manager(project) or ask("Package manager", "uv", ["uv", "pip"])
-    dev_branch = ask("Dev branch (its merges deploy the dev workspace; main deploys prod)", "develop")
-    pr_checks = ask("Run lint, tests and a dev plan on pull requests?", "no", ["yes", "no"])
+    dev_branch = ask("Dev branch (merges to it deploy dev, merges to main deploy prod)", "develop")
+    pr_checks = ask("Check pull requests? (lint, tests and a dev plan)", "no", ["yes", "no"])
     ci_auth = ask(SIGN_IN_QUESTION, "secret", ["secret", "oidc"])
     has_staging = "staging" in ((bundle or {}).get("targets") or {})
     include_staging = ask(STAGING_QUESTION, "yes" if has_staging else "no", ["yes", "no"])
@@ -358,7 +344,7 @@ def cmd_add_workflows(project: Path, force: bool) -> int:
         except ValueError:
             rel = None
         if rel is None or rel.parts[:1] == ("..",):
-            print(f"Note: {project} is not inside the repository {root}; writing the workflows in the project.")
+            ui.note(f"Note: {ui.whole(project)} is not inside the repository {ui.whole(root)}; writing the workflows in the project.")
             root = None
         elif rel != Path("."):
             working_directory, suffix = rel.as_posix(), f"-{name}"
@@ -379,18 +365,21 @@ def cmd_add_workflows(project: Path, force: bool) -> int:
         report = _place(pairs, force)
     _print_report(report)
     if root is None:
-        print(f"\nNo git repository holds {project}. GitHub runs workflows only from .github/workflows at the "
-              "repository root, so make this folder the repository root (git init -b main).")
+        ui.note(f"No git repository holds {ui.whole(project)}. GitHub runs workflows only from .github/workflows at the "
+                "repository root, so make this folder the repository root: `git init -b main`.")
     if bundle is not None:
         findings = proj.house_rule_findings(bundle)
         if findings:
-            print("\nHouse rules: fix these before the first prod deploy (paste the YAML):")
+            ui.heading("House rules: fix these before the first prod deploy (paste the YAML):")
             for finding in findings:
-                print(f"- {finding}")
+                problem, _, yaml = finding.partition("\n")
+                ui.say(f"- {problem}")
+                if yaml:
+                    ui.block(yaml)
     if include_staging == "yes" and not has_staging:
-        print("\nAdd this staging target to databricks.yml, under targets (the staging workflow deploys -t staging):\n"
-              + _staging_yaml(name, staging_host, staging_catalog))
-    print("\n" + checklist(answers, git_done=root is not None, deps_done=True))
+        ui.heading("Add this staging target to databricks.yml, under targets (the staging workflow deploys -t staging):")
+        ui.block(_staging_yaml(name, staging_host, staging_catalog))
+    ui.steps("Next steps:", next_steps(answers, git_done=root is not None, deps_done=True))
     return 0
 
 
@@ -417,8 +406,7 @@ def _staging_yaml(name: str, host: str, catalog: str) -> str:
 def cmd_add_common(project: Path, force: bool) -> int:
     project = Path(project).resolve()
     if not (project / "pyproject.toml").is_file():
-        print(f"No pyproject.toml in {project}: add common needs a Python project. Pass --project <folder>.",
-              file=sys.stderr)
+        ui.error(f"No pyproject.toml in {ui.whole(project)}: add common needs a Python project. Pass --project <folder>.")
         return 2
     home = _old_home(project)
     if home and not force:
@@ -429,7 +417,7 @@ def cmd_add_common(project: Path, force: bool) -> int:
         try:
             move = _Move(project, home, out) if home else None
         except ValueError as exc:
-            print(exc, file=sys.stderr)
+            ui.error(str(exc))
             return 1
         kept = (project / SETTINGS).is_file() or (home is not None and (project / "src" / home / "config/settings.json").is_file())
         if kept:                                # your own values live here: not even --force replaces them
@@ -444,10 +432,10 @@ def cmd_add_common(project: Path, force: bool) -> int:
         report = _place([(out, project)], force)
     _print_report(report)
     if move:
-        print(f"\nMoved common/ and config/ from src/{home}/ to src/. Code now imports them with: from common import Settings\n"
-              "Look at the changes with git diff, then commit them together.")
+        ui.done(f"Moved common/ and config/ from src/{home}/ to src/. Code now imports them with `from common import Settings`.")
+        ui.say("Look at the changes with `git diff`, then commit them together.")
     if kept:
-        print(f"\nKept your {SETTINGS}. In databricks.yml the values are:")
+        ui.done(f"Kept your {SETTINGS}.")
     _print_settings(answers, bundle)
     return 0
 
@@ -460,8 +448,8 @@ def _old_home(project: Path) -> str | None:
 
 
 def _move_first(home: str) -> int:
-    print(f"This project has common/ and config/ in src/{home}/, and dab-init now keeps them directly in src/. Move them first "
-          "(it shows you every file and asks): dab-init add common --force", file=sys.stderr)
+    ui.error(f"This project has common/ and config/ in src/{home}/, and dab-init now keeps them directly in src/. Move them "
+             "first (it shows you every file and asks): `dab-init add common --force`")
     return 1
 
 
@@ -569,21 +557,22 @@ def _common_answers(bundle: dict | None, bundle_name: str) -> dict[str, str]:
 
 
 def _print_settings(answers: dict[str, str], bundle: dict | None) -> None:
-    where = "filled in from databricks.yml" if bundle is not None else "to fill in (no databricks.yml found)"
-    print(f"\nSettings(spark) reads {SETTINGS}, {where}:")
+    where = "These are the values in databricks.yml:" if bundle is not None else "Fill in the values (no databricks.yml found):"
+    ui.say(f"\nSettings(spark) reads {SETTINGS}. {where}")
     envs = ("dev", "staging", "prod") if answers.get("include_staging") == "yes" else ("dev", "prod")
-    for env in envs:
-        print(f"  {env}: catalog {answers[env + '_catalog']}, secret scope {answers[env + '_scope']}")
-    print("Keep it in step with databricks.yml, and commit the config folder with the code.")
+    ui.pairs([(env, f"catalog {answers[env + '_catalog']}, secret scope {answers[env + '_scope']}") for env in envs])
+    ui.say("Keep the two files in step, and commit the config folder with the code." if bundle is not None else
+           "Commit the config folder with the code.")
     others = [name for name in (bundle or {}).get("targets") or {} if name not in envs]
     if others:
-        print(f"It has no values for the target {', '.join(others)}: add a block with that name, or Settings fails there.")
+        ui.note(f"It has no values for the target {', '.join(others)}: add a block with that name, or Settings fails there.")
     silent = [key for key, job in _jobs(bundle).items() if key != SETUP_JOB and not _passes_env(job)]
     if silent:
-        print(f"\nThe environment is the job parameter env, and dev without it. {', '.join(silent)} does not pass env, so "
-              "with Settings it would use dev's values in prod too. Add to the job:\n"
-              "      parameters:\n        - name: env\n          default: ${bundle.target}\n"
-              "A Python-file task takes parameters: [\"--env\", \"${bundle.target}\"] and Settings(spark, env_override=...).")
+        ui.say()
+        ui.note(f"The environment is the job parameter env, and dev without it. {', '.join(silent)} does not pass env, so "
+                "with Settings it would use dev's values in prod too. Add to the job:")
+        ui.block("      parameters:\n        - name: env\n          default: ${bundle.target}")
+        ui.say("A Python-file task takes `parameters: [\"--env\", \"${bundle.target}\"]` and `Settings(spark, env_override=...)`.")
 
 
 def _passes_env(job: object) -> bool:
@@ -646,8 +635,7 @@ def _settings_targets(bundle: dict | None, bundle_name: str) -> list[tuple[str, 
 def cmd_add_catalog(project: Path, force: bool) -> int:
     project = Path(project).resolve()
     if proj.bundle_file(project) is None:
-        print(f"No databricks.yml in {project}: add catalog works on a bundle. Pass --project <bundle folder>.",
-              file=sys.stderr)
+        ui.error(f"No databricks.yml in {ui.whole(project)}: add catalog works on a bundle. Pass --project <bundle folder>.")
         return 2
     bundle = _read_bundle(project)
     targets = (bundle or {}).get("targets") or {}
@@ -659,25 +647,25 @@ def cmd_add_catalog(project: Path, force: bool) -> int:
         kept = _json_block(project, where) if (project / where).is_file() else None
         moved = _old_lists(script) if kept is None else None         # dab-init 0.6 and older kept the lists in the script
     except ValueError as exc:
-        print(f"Cannot read your lists, so nothing was written: {exc}", file=sys.stderr)
+        ui.error(f"Cannot read your lists, so nothing was written: {exc}")
         return 1
     if moved is not None and not force:
-        print(f"src/{SETUP_JOB}.py is from an older dab-init and holds its own lists. To move them to {where} and renew the "
-              "script: dab-init add catalog --force", file=sys.stderr)
+        ui.error(f"src/{SETUP_JOB}.py is from an older dab-init and holds its own lists. To move them to {where} and renew the "
+                 "script: `dab-init add catalog --force`")
         return 1
     own = moved if kept is None else kept
     schemas, developers, readers, volumes = "raw,silver,gold", "data-engineers", "none", "none"
     if own is None:
         schemas = ask_valid("Schemas to create (comma-separated)", schemas, check_schemas)
         schemas = ",".join(name.strip() for name in schemas.split(","))
-        developers = ask_valid("Your team's group: full use of dev, read-only in prod", developers, check_principal)
-        readers = ask_valid("Read-only group for the last schema in prod (none: no such group)", readers, check_principal)
+        developers = ask_valid("Your team's group (full use of dev, read-only in prod)", developers, check_principal)
+        readers = ask_valid("Read-only group (reads the last schema in prod; none: no such group)", readers, check_principal)
         shown = [("schemas", schemas), ("team's group", developers), ("read-only group", readers)]
     else:
         shown = [("lists", f"kept: your {where}" if moved is None else f"moved from src/{SETUP_JOB}.py to {where}")]
     if own is None or (moved is not None and "volumes" not in moved):
         names = schemas.split(",") if own is None else moved["schemas"]
-        volumes = ask_valid(f"Volumes to create, as schema.volume (comma-separated, for example {names[0]}.landing,"
+        volumes = ask_valid(f"Volumes to create (as schema.volume, comma-separated, for example {names[0]}.landing,"
                             f"{names[0]}.checkpoint; none: no volumes)", volumes, lambda value: check_volumes(value, names))
         shown.append(("volumes", volumes))
         if moved is not None:
@@ -699,15 +687,15 @@ def cmd_add_catalog(project: Path, force: bool) -> int:
     _print_report(report)
     _print_missing_variables(bundle, ["catalog"], _bundle_name(bundle, project))
     if kept is not None:
-        print(f"\nKept your {where}.")
+        ui.done(f"Kept your {where}.")
     elif moved is not None:
-        print(f"\nMoved your lists (schemas, volumes, grants) from src/{SETUP_JOB}.py to {where}. JSON has no comments, so "
-              "comments you added to the lists are only in git now.")
+        ui.done(f"Moved your lists (schemas, volumes, grants) from src/{SETUP_JOB}.py to {where}. JSON has no comments, so "
+                "comments you added to the lists are only in git now.")
         docs = [name for name in ("AGENTS.md", "README.md", "docs/CICD_SETUP.md") if (project / name).is_file()
                 and re.search(r"\bSCHEMAS\b|_GRANTS\b", (project / name).read_text(encoding="utf-8", errors="replace"))]
         if docs:
-            print(f"{', '.join(docs)} still say{'s' if len(docs) == 1 else ''} that the lists are in the script (SCHEMAS, _DEV_GRANTS): "
-                  f"change that to {where}.")
+            ui.note(f"{', '.join(docs)} still say{'s' if len(docs) == 1 else ''} that the lists are in the script (SCHEMAS, "
+                    f"_DEV_GRANTS): change that to {where}.")
     _catalog_notes(project, bundle, config, where, targets)
     return 0
 
@@ -783,27 +771,28 @@ def _catalog_notes(project: Path, bundle: dict | None, config: dict, where: str,
     clashes += [f"schemas.{key}" for key, schema in (resources.get("schemas") or {}).items()
                 if isinstance(schema, dict) and schema.get("name") in (config.get("schemas") or [])]
     if clashes:
-        print(f"\nThe bundle also creates {', '.join(clashes)}. Remove it from resources/ (or from {where}): a deploy "
-              "fails on a catalog or schema that already exists.")
+        ui.note(f"The bundle also creates {', '.join(clashes)}. Remove it from resources/ (or from {where}): a deploy "
+                "fails on a catalog or schema that already exists.")
     volumes = {v for names in (config.get("volumes") or {}).values() for v in names}
     twice = [key for key, v in (resources.get("volumes") or {}).items() if key in volumes or (v or {}).get("name") in volumes]
     for key in twice:
-        print(f"\nThe bundle declares volumes.{key} as well. Keep it in one place. To move it to {where}, do not just "
-              "delete its YAML: the next deploy then deletes the volume and its files. While the YAML is still there, run this "
-              "as whoever deploys each target, and delete the YAML after it:")
-        print("\n".join(f"  databricks bundle deployment unbind {key} -t {name}" for name in targets))
+        ui.note(f"The bundle declares volumes.{key} as well. Keep it in one place. To move it to {where}, do not just "
+                "delete its YAML: the next deploy then deletes the volume and its files. While the YAML is still there, run this "
+                "as whoever deploys each target, and delete the YAML after it:")
+        ui.block("\n".join(f"  databricks bundle deployment unbind {key} -t {name}" for name in targets))
     others = [name for name in targets if name not in (config.get("grants") or {})]
     if others:
-        print(f"\ngrants in {where} has no entry for the target {', '.join(others)}: add one, or the job fails there.")
+        ui.note(f"grants in {where} has no entry for the target {', '.join(others)}: add one, or the job fails there.")
     folder = (proj.git_root(project) or project) / ".github" / "workflows"
     flows = [f for f in folder.glob("deploy-*.yml") if "databricks bundle deploy" in f.read_text(encoding="utf-8")]
     if any(SETUP_JOB not in f.read_text(encoding="utf-8") for f in flows):
-        print("\nThe deploy workflows don't run it yet: dab-init add workflows --force adds it before each deploy.")
-    print(f"\nWhat to create and who can do what is in {where}. The groups must "
-          "exist at account level.\nWhoever runs the job first owns the catalog, so let GitHub Actions do it. Its service "
-          "principal needs, once:\n  GRANT CREATE CATALOG ON METASTORE TO `<deploy-sp-application-id>`;\n"
-          "Try it: databricks bundle deploy -t dev --select jobs.setup_catalog, then databricks bundle run -t dev "
-          "setup_catalog")
+        ui.note("The deploy workflows don't run it yet: `dab-init add workflows --force` adds it before each deploy.")
+    ui.steps("Next steps:", [
+        (f"Check {where}: what to create, and who can do what. The groups must exist at account level", []),
+        ("Whoever runs the job first owns the catalog, so let GitHub Actions do it. Its service principal needs, once",
+         ["GRANT CREATE CATALOG ON METASTORE TO `<deploy-sp-application-id>`;"]),
+        ("Try it", ["databricks bundle deploy -t dev --select jobs.setup_catalog",
+                    "databricks bundle run -t dev setup_catalog"])])
 
 
 # -- add volume ------------------------------------------------------------------------------------------------
@@ -811,33 +800,32 @@ def _catalog_notes(project: Path, bundle: dict | None, config: dict, where: str,
 def cmd_add_volume(name: str, project: Path, force: bool) -> int:
     project = Path(project).resolve()
     if check_volume(name):
-        print(f"'{name}' is not a valid volume name: use lowercase letters, digits and underscores, starting with a "
-              "letter (for example landing).", file=sys.stderr)
+        ui.error(f"'{name}' is not a valid volume name: use lowercase letters, digits and underscores, starting with a "
+                 "letter (for example landing).")
         return 2
     if proj.bundle_file(project) is None:
-        print(f"No databricks.yml in {project}: add volume works on a bundle. Pass --project <bundle folder>.",
-              file=sys.stderr)
+        ui.error(f"No databricks.yml in {ui.whole(project)}: add volume works on a bundle. Pass --project <bundle folder>.")
         return 2
     bundle = _read_bundle(project)
     volumes = ((bundle or {}).get("resources") or {}).get("volumes") or {}
     if (project / "resources" / f"{name}.volume.yml").exists() or name in volumes:
-        print(f"A volume named {name} already exists in this bundle (resources/). Pick another name.", file=sys.stderr)
+        ui.error(f"A volume named {name} already exists in this bundle (resources/). Pick another name.")
         return 1
     if (project / "src" / f"{SETUP_JOB}.py").is_file():
-        print(f"This project creates its volumes with the {SETUP_JOB} job, which skips one that exists; a deploy would fail on "
-              "it. Nothing was written.")
+        ui.say(f"This project creates its volumes with the {SETUP_JOB} job, which skips one that exists; a deploy would fail on "
+               "it. Nothing was written.")
         where = SETUP_LISTS
         try:
             schemas = _json_block(project, where).get("schemas") or []
         except OSError:
-            print(f"This project is from an older dab-init. First run dab-init add catalog --force: it moves your lists to {where}. "
-                  "Then add the volume there.")
+            ui.note(f"This project is from an older dab-init. First run `dab-init add catalog --force`: it moves your lists to "
+                    f"{where}. Then add the volume there.")
             return 0
         except ValueError as exc:
-            print(exc, file=sys.stderr)
+            ui.error(str(exc))
             return 1
-        print(f'Add it to "volumes" in {where}, under the schema you want ({", ".join(schemas)}):\n\n'
-              f'  "volumes": {{\n    "<schema>": ["{name}"]\n  }}')
+        ui.say(f'Add it to "volumes" in {where}, under the schema you want ({", ".join(schemas)}):')
+        ui.block(f'  "volumes": {{\n    "<schema>": ["{name}"]\n  }}')
         return 0
     default = _genie_schema_ref(bundle) or "raw"
     schema = ask_valid("Schema of the volume (it must exist before the deploy)", default,
@@ -850,9 +838,9 @@ def cmd_add_volume(name: str, project: Path, force: bool) -> int:
         report = _place(pairs, force)
     _print_report(report)
     _print_missing_variables(bundle, ["catalog"], _bundle_name(bundle, project))
-    print(f"\nIts path, for a job parameter: ${{resources.volumes.{name}.volume_path}}\n"
-          "Whoever deploys needs CREATE VOLUME on the schema; the owner of the schema has it.\n"
-          "Try it: databricks bundle deploy -t dev, then databricks bundle summary -t dev")
+    ui.say(f"\nIts path, for a job parameter: `${{resources.volumes.{name}.volume_path}}`\n"
+           "Whoever deploys needs CREATE VOLUME on the schema; the owner of the schema has it.")
+    ui.steps("Try it:", [("Deploy it", ["databricks bundle deploy -t dev"]), ("See its path", ["databricks bundle summary -t dev"])])
     return 0
 
 
@@ -882,17 +870,16 @@ def _schema_ref(bundle: dict | None) -> str:
 def cmd_add_job(name: str, project: Path, force: bool) -> int:
     project = Path(project).resolve()
     if not NAME.match(name):
-        print(f"'{name}' is not a valid job name: use lowercase letters, digits and underscores, starting with a "
-              "letter (for example orders_daily).", file=sys.stderr)
+        ui.error(f"'{name}' is not a valid job name: use lowercase letters, digits and underscores, starting with a "
+                 "letter (for example orders_daily).")
         return 2
     if proj.bundle_file(project) is None:
-        print(f"No databricks.yml in {project}: add job works on a bundle. Pass --project <bundle folder>.",
-              file=sys.stderr)
+        ui.error(f"No databricks.yml in {ui.whole(project)}: add job works on a bundle. Pass --project <bundle folder>.")
         return 2
     bundle = _read_bundle(project)
     jobs = (((bundle or {}).get("resources") or {}).get("jobs")) or {}
     if (project / "resources" / f"{name}.job.yml").exists() or name in jobs:
-        print(f"A job named {name} already exists in this bundle (resources/). Pick another name.", file=sys.stderr)
+        ui.error(f"A job named {name} already exists in this bundle (resources/). Pick another name.")
         return 1
     if home := _old_home(project):
         return _move_first(home)
@@ -902,7 +889,7 @@ def cmd_add_job(name: str, project: Path, force: bool) -> int:
     schedule = ask("Schedule", "none", ["none", "daily"])
     hour = "6"
     if schedule == "daily":
-        hour = ask("Hour of the daily run, UTC (0-23)", "6", [str(h) for h in range(24)])
+        hour = ask("Hour of the daily run (UTC, 0-23)", "6", [str(h) for h in range(24)])
     answers = {"job_name": name, "task_type": task_type, "serverless": serverless,
                "schedule": schedule, "schedule_hour": hour, "node_type_id": proj.node_type_for(_host(bundle, "dev") or ""),
                "include_job": "yes"}
@@ -912,7 +899,7 @@ def cmd_add_job(name: str, project: Path, force: bool) -> int:
     with contextlib.ExitStack() as stack:
         pairs = []
         if needs_common:
-            print("\nAdding src/common/ and src/config/ too: the job reads its settings with them.")
+            ui.say("\nAdding src/common/ and src/config/ too: the job reads its settings with them.")
             pairs.append((stack.enter_context(_Rendered("common", common)), project))
         pairs.append((stack.enter_context(_Rendered("job", answers)), project))
         if not confirm_write(_planned(pairs, force), shown):
@@ -921,7 +908,7 @@ def cmd_add_job(name: str, project: Path, force: bool) -> int:
     _print_report(report)
     if needs_common:
         _print_settings(common, bundle)
-    print(f"\nTry it: databricks bundle deploy -t dev, then databricks bundle run -t dev {name}")
+    ui.steps("Try it:", [("Deploy it", ["databricks bundle deploy -t dev"]), ("Run it", [f"databricks bundle run -t dev {name}"])])
     return 0
 
 
@@ -940,15 +927,16 @@ PROVIDER_LABEL = {"anthropic": "Anthropic", "openai": "OpenAI"}
 def _engine_note(bundle: dict | None) -> None:
     """These resources deploy only with the direct engine; say so when databricks.yml doesn't set it."""
     if bundle is not None and ((bundle.get("bundle") or {}).get("engine")) != "direct":
-        print("\nThese resources deploy only with the direct engine. Paste under bundle: in databricks.yml "
-              "(dab-init never edits it):\nbundle:\n  engine: direct")
+        ui.say()
+        ui.note("These resources deploy only with the direct engine. Paste under bundle: in databricks.yml "
+                "(dab-init never edits it):")
+        ui.block("bundle:\n  engine: direct")
 
 
 def cmd_add_ai_gateway(project: Path, force: bool) -> int:
     project = Path(project).resolve()
     if proj.bundle_file(project) is None:
-        print(f"No databricks.yml in {project}: add ai-gateway works on a bundle. Pass --project <bundle folder>.",
-              file=sys.stderr)
+        ui.error(f"No databricks.yml in {ui.whole(project)}: add ai-gateway works on a bundle. Pass --project <bundle folder>.")
         return 2
     bundle = _read_bundle(project)
     name = _bundle_name(bundle, project)
@@ -957,8 +945,8 @@ def cmd_add_ai_gateway(project: Path, force: bool) -> int:
     taken += [f"model_provider_services.{name}_{p}" for p in ("openai", "anthropic")
               if f"{name}_{p}" in (resources.get("model_provider_services") or {})]
     if taken:
-        print(f"This bundle already defines {', '.join(taken)}. add ai-gateway writes those keys, so nothing was "
-              "written; extend the existing services instead.", file=sys.stderr)
+        ui.error(f"This bundle already defines {', '.join(taken)}. add ai-gateway writes those keys, so nothing was "
+                 "written; extend the existing services instead.")
         return 1
     a = _ai_gateway_answers(name)
     chosen = ["anthropic", "openai"] if a["providers"] == "both" else [a["providers"]]
@@ -972,7 +960,7 @@ def cmd_add_ai_gateway(project: Path, force: bool) -> int:
         shown += [("embedding model", a["embedding_model"]), ("embedding service", a["embedding_service"]),
                   ("embedding requests per user per minute", a["embedding_limit"])]
     shown += [("group", a["readers_group"])]
-    if not confirm_write([_show(project / "resources" / "ai_gateway.yml")], shown):
+    if not confirm_write([_plan(project / "resources" / "ai_gateway.yml", force)], shown):
         return 0
     dev_target = _dev_target(bundle)
     with _Rendered("ai_gateway", {**a, "readers_group": json.dumps(a["readers_group"])[1:-1],
@@ -983,23 +971,21 @@ def cmd_add_ai_gateway(project: Path, force: bool) -> int:
     _print_missing_variables(bundle, ["catalog", "protect_data"], name)
     secrets = " and ".join(a[f"{p}_secret"] for p in chosen)
     schema = a["ai_schema"]
-    print(f"""
-Next steps, once per catalog (dev and prod):
-  1. Make sure the schema <catalog>.{schema} exists. This bundle does not create it: development mode would
-     rename a bundle-made schema per developer.
-  2. Create the Unity Catalog secret{'s' if len(chosen) > 1 else ''} {secrets} in that schema: Catalog Explorer >
-     <catalog> > {schema} > Create > Secret. Never put a key in a file, a command line or a chat.
-  3. Give the deploy service principal USE CATALOG, USE SCHEMA and CREATE_TABLE on the schema (the chat
-     service writes its payload table there).
-  4. Callers need USE CATALOG and USE SCHEMA; {a['readers_group']} gets EXECUTE on the services.
-
-Call it with the OpenAI client: base_url = <workspace-url>/ai-gateway/mlflow/v1,
-model = "<catalog>.{schema}.{a['chat_service']}".""")
+    ui.steps("Next steps, once per catalog (dev and prod):", [
+        (f"Make sure the schema <catalog>.{schema} exists. This bundle does not create it: development mode would rename a "
+         "bundle-made schema per developer", []),
+        (f"Create the Unity Catalog secret{'s' if len(chosen) > 1 else ''} {secrets} in that schema: Catalog Explorer > <catalog> "
+         f"> {schema} > Create > Secret. Never put a key in a file, a command line or a chat", []),
+        ("Give the deploy service principal USE CATALOG, USE SCHEMA and CREATE_TABLE on the schema (the chat service writes its "
+         "payload table there)", []),
+        (f"Callers need USE CATALOG and USE SCHEMA; {a['readers_group']} gets EXECUTE on the services", [])])
+    ui.heading("Call it with the OpenAI client:")
+    ui.block(f'base_url = <workspace-url>/ai-gateway/mlflow/v1\nmodel = "<catalog>.{schema}.{a["chat_service"]}"')
     if dev_target:
-        print(f"""In {dev_target} each developer, and CI, gets their own services:
-model = "<catalog>.{schema}.dev_<you>_{a['chat_service']}", where <you> is your short user name, as in "[dev <you>]".
-Check them with databricks bundle summary -t {dev_target}.""")
-    print("To change an answer later, edit resources/ai_gateway.yml and deploy.")
+        ui.say(f"In {dev_target} each developer, and CI, gets their own services (<you>: your short user name, as in \"[dev <you>]\"):")
+        ui.block(f'model = "<catalog>.{schema}.dev_<you>_{a["chat_service"]}"')
+        ui.say(f"Check them with `databricks bundle summary -t {dev_target}`.")
+    ui.say("To change an answer later, edit resources/ai_gateway.yml and deploy.")
     return 0
 
 
@@ -1025,18 +1011,18 @@ def _ai_gateway_answers(name: str) -> dict:
     a["primary"] = (ask("Primary provider (the other is the fallback)", "anthropic", ["anthropic", "openai"])
                     if a["providers"] == "both" else chosen[0])
     for p in chosen:
-        a[f"{p}_secret"] = ask_valid(f"Unity Catalog secret that holds the {PROVIDER_LABEL[p]} API key "
-                                     "(the name, not the key)", f"{p}_api_key", check_name)
-    a["ai_schema"] = ask_valid("Existing schema for the services, secrets and payload table", "ai", check_name)
+        a[f"{p}_secret"] = ask_valid(f"{PROVIDER_LABEL[p]} API key secret "
+                                     "(in Unity Catalog; the name, not the key)", f"{p}_api_key", check_name)
+    a["ai_schema"] = ask_valid("Existing schema (for the services, secrets and payload table)", "ai", check_name)
     a["chat_service"] = ask_valid("Chat service name", f"{name}_chat", check_name)
-    a["chat_limit"] = ask_valid("Chat requests per user per minute", "60", check_limit)
-    a["embedding"] = "no" if "openai" not in chosen else ask("Add an embedding service (OpenAI)?", "yes",
+    a["chat_limit"] = ask_valid("Chat requests per minute (per user)", "60", check_limit)
+    a["embedding"] = "no" if "openai" not in chosen else ask("Add an embedding service? (OpenAI)", "yes",
                                                               ["yes", "no"])
     if a["embedding"] == "yes":
         a["embedding_model"] = choose("OpenAI embedding model", MODEL_SUGGESTIONS["embedding"],
                                       MODEL_SUGGESTIONS["embedding"][0], check_model)
         a["embedding_service"] = ask_valid("Embedding service name", f"{name}_embedding", check_name)
-        a["embedding_limit"] = ask_valid("Embedding requests per user per minute", "600", check_limit)
+        a["embedding_limit"] = ask_valid("Embedding requests per minute (per user)", "600", check_limit)
     a["readers_group"] = ask_valid("Group allowed to call the services", "analysts", check_group)
     return a
 
@@ -1077,18 +1063,16 @@ def _genie_tables(raw: str, schema_ref: str | None) -> list[str] | None:
 def cmd_add_genie(name: str, project: Path, force: bool) -> int:
     project = Path(project).resolve()
     if not NAME.match(name):
-        print(f"'{name}' is not a valid name: use lowercase letters, digits and underscores, starting with a "
-              "letter (for example orders_analyst).", file=sys.stderr)
+        ui.error(f"'{name}' is not a valid name: use lowercase letters, digits and underscores, starting with a "
+                 "letter (for example orders_analyst).")
         return 2
     if proj.bundle_file(project) is None:
-        print(f"No databricks.yml in {project}: add genie works on a bundle. Pass --project <bundle folder>.",
-              file=sys.stderr)
+        ui.error(f"No databricks.yml in {ui.whole(project)}: add genie works on a bundle. Pass --project <bundle folder>.")
         return 2
     bundle = _read_bundle(project)
     spaces = (((bundle or {}).get("resources") or {}).get("genie_spaces")) or {}
     if (project / "resources" / f"{name}.genie.yml").exists() or name in spaces:
-        print(f"A Genie agent named {name} already exists in this bundle (resources/). Pick another name.",
-              file=sys.stderr)
+        ui.error(f"A Genie agent named {name} already exists in this bundle (resources/). Pick another name.")
         return 1
     schema_ref = _genie_schema_ref(bundle)
     title = ask("Title", name.replace("_", " ").capitalize())
@@ -1105,10 +1089,10 @@ def cmd_add_genie(name: str, project: Path, force: bool) -> int:
     group = ask_valid("Group that can run it in prod", "analysts", check_group)
     files = [project / "resources" / f"{name}.genie.yml"]
     sync = project / "tools" / "genie_sync.py"
-    files += [sync] if force or not sync.exists() else []
+    files.append(sync)
     shown = [("title", title), ("description", description), ("tables", ", ".join(tables)),
              ("warehouse", warehouse), ("prod group", group)]
-    if not confirm_write([_show(path) for path in files], shown):
+    if not confirm_write([_plan(path, force) for path in files], shown):
         return 0
     answers = {"genie_name": name, "title": json.dumps(title)[1:-1], "description": json.dumps(description)[1:-1],
                "schema_ref": schema_ref or "${var.schema}",
@@ -1120,16 +1104,14 @@ def cmd_add_genie(name: str, project: Path, force: bool) -> int:
     _engine_note(bundle)
     _print_missing_variables(bundle, ["catalog", "warehouse_id", "protect_data"], _bundle_name(bundle, project),
                              warehouse=warehouse)
-    print(f"""
-Next steps:
-  1. The tables must exist in each target before its deploy (run the project's job there first):
-     {", ".join(tables)}
-  2. databricks bundle deploy -t dev, then open "[dev <you>] {title}" in Genie and tune it (instructions,
-     example SQL, joins).
-  3. python tools/genie_sync.py {name} --space-id <space id from the URL>, then review the diff and commit.
-     It writes the tuned definition back with ${{var.catalog}} and the schema reference, so prod gets prod tables.
-  4. Merge: CI deploys dev and prod. {group} gets CAN_RUN in prod; readers also need SELECT on the
-     tables and CAN USE on the warehouse.""")
+    ui.steps("Next steps:", [
+        (f"The tables must exist in each target before its deploy (run the project's job there first): {', '.join(tables)}", []),
+        (f'Deploy it, then open "[dev <you>] {title}" in Genie and tune it (instructions, example SQL, joins)',
+         ["databricks bundle deploy -t dev"]),
+        ("Write the tuned definition back, with ${var.catalog} and the schema reference, so prod gets prod tables. Then review "
+         "the diff and commit", [f"python tools/genie_sync.py {name} --space-id <space id from the URL>"]),
+        (f"Merge: CI deploys dev and prod. {group} gets CAN_RUN in prod; readers also need SELECT on the tables and CAN USE on "
+         "the warehouse", [])])
     return 0
 
 
@@ -1147,7 +1129,7 @@ def _unimportable(name: str) -> bool:
 
 def _run_step(cmd: list[str], cwd: Path, run, failures: list[str], missing: str | None = None) -> bool:
     shown = " ".join(cmd)
-    print(f"\n==> {shown}", flush=True)
+    ui.step(shown)
     try:
         proc = run(cmd, cwd=str(cwd))
     except FileNotFoundError:
@@ -1156,6 +1138,8 @@ def _run_step(cmd: list[str], cwd: Path, run, failures: list[str], missing: str 
     if proc.returncode != 0:
         failures.append(f"`{shown}` failed; run it again in {cwd}")
         return False
+    if ui.fancy():
+        ui.done(f"`{shown}`")
     return True
 
 
@@ -1181,7 +1165,7 @@ def _git_init(dest: Path, name: str, branches: list[str], run, failures: list[st
     except FileNotFoundError:
         failures.append(f"git was not found; {by_hand}")
         return False
-    print("git: main with the first commit" + (f", and {', '.join(branches)}" if branches else ""))
+    ui.done("git: main with the first commit" + (f", and {', '.join(branches)}" if branches else ""))
     return True
 
 
@@ -1216,8 +1200,9 @@ def _dependencies_and_tests(dest: Path, manager: str, run, failures: list[str]) 
     ok = _run_step(["uv", "sync"], dest, run, attempt, missing=no_uv)
     if not ok and attempt != [no_uv]:
         # uv hardlinks packages from its cache; some Windows and OneDrive folders refuse that (os error 396)
-        print("\nuv sync failed. Trying again with --link-mode=copy, which copies the packages from uv's cache "
-              "instead of hardlinking them.", flush=True)
+        ui.say()
+        ui.note("`uv sync` failed. Trying again with `--link-mode=copy`, which copies the packages from uv's cache "
+                "instead of hardlinking them.")
         link, attempt = ["--link-mode=copy"], []
         ok = _run_step(["uv", "sync", *link], dest, run, attempt)
     failures.extend(attempt)
@@ -1232,39 +1217,52 @@ def cmd_new(output_dir: Path, profile: str | None, config_file: Path | None, git
     try:
         preflight(need_git=git, run=run)
     except StepError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        ui.error(f"Error: {exc}")
         return 1
     given = None
     if config_file is not None:
         try:
             given = json.loads(Path(config_file).read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
-            print(f"Error: cannot read the answers in {config_file}: {exc}", file=sys.stderr)
+            ui.error(f"Error: cannot read the answers in {config_file}: {exc}")
             return 2
+    else:
+        ui.heading(f"dab-init {__version__}: a new Databricks project")
+        try:
+            with ui.waiting("Checking your Databricks sign-in ..."):
+                host = signed_in_host(profile, run)
+        except StepError as exc:
+            ui.error(f"Error: {exc}")
+            return 1
+        ui.done(f"Signed in to {host}")
+        ui.say("Enter takes the answer that is already there. Ctrl+C stops, and nothing is written.")
+        given = questions.new_project(host, ask_valid)
+        ui.say()
     tmp = Path(tempfile.mkdtemp(prefix="dab-init "))
     try:
         try:
-            out = render_template("project", given, tmp / "out", interactive=given is None, profile=profile, run=run)
+            with ui.waiting("Creating the project ..."):
+                out = render_template("project", given, tmp / "out", profile=profile, run=run)
         except StepError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            ui.error(f"Error: {exc}")
             return 1
         made = next((d for d in sorted(out.iterdir()) if (d / ".dab-init.json").is_file()), None)
         if made is None:
-            print("Error: the template produced no project (no .dab-init.json).", file=sys.stderr)
+            ui.error("Error: the template produced no project (no .dab-init.json).")
             return 1
         data = json.loads((made / ".dab-init.json").read_text(encoding="utf-8"))
         answers = data["answers"]
         name = answers["project_name"]
         for package in dict.fromkeys((name, answers.get("package_name", name))):
             if _unimportable(package):
-                print(f"Error: '{package}' cannot name the project's Python package: it is a Python keyword or a "
-                      f"standard-library module, so `import {package}` would not find this project. Nothing was "
-                      "created; pick another project name.", file=sys.stderr)
+                ui.error(f"Error: '{package}' cannot name the project's Python package: it is a Python keyword or a "
+                         f"standard-library module, so `import {package}` would not find this project. Nothing was "
+                         "created; pick another project name.")
                 return 1
         dest = output_dir / name
         if dest.exists():
-            print(f"Error: {dest} already exists. dab-init never overwrites; pick another project name or "
-                  "OUTPUT_DIR.", file=sys.stderr)
+            ui.error(f"Error: {ui.whole(dest)} already exists. dab-init never overwrites; pick another project name or "
+                     "OUTPUT_DIR.")
             return 1
         root = proj.git_root(_existing(output_dir), run=run)
         if root is not None:                       # the repository's root gets the workflows, as add workflows does
@@ -1275,16 +1273,16 @@ def cmd_new(output_dir: Path, profile: str | None, config_file: Path | None, git
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    print(f"Created {dest}")
+    ui.done(f"Created {ui.whole(dest)}")
     added = _other_schemas(answers.get("volumes", "none"), answers.get("schemas", "").split(","))
     if added:
-        print(f"The setup job also creates the schema {', '.join(added)}, which only your volumes name. Not what you meant? "
-              f"Change schemas and volumes in {SETUP_LISTS}.")
+        ui.note(f"The setup job also creates the schema {', '.join(added)}, which only your volumes name. Not what you meant? "
+                f"Change schemas and volumes in {SETUP_LISTS}.")
     failures: list[str] = []
     if root is not None:
         answers.update(working_directory=Path(os.path.relpath(dest, root.resolve())).as_posix(),
                        workflow_suffix=f"-{name}")
-        print(f"{output_dir} is inside the git repository {root}: no new repository; the workflows go to its root.")
+        ui.say(f"{ui.whole(output_dir)} is inside the git repository {ui.whole(root)}: no new repository; the workflows go to its root.")
         try:
             _print_report(_write_workflows(dest, root, answers, force=False))
         except StepError as exc:
@@ -1294,9 +1292,8 @@ def cmd_new(output_dir: Path, profile: str | None, config_file: Path | None, git
     (dest / ".dab-init.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
     doc = dest / "docs" / "CICD_SETUP.md"
     if doc.is_file():
-        steps = checklist(answers, git_done=True, deps_done=True).replace("Next steps:\n", "Next steps\n\n", 1)
         with doc.open("a", encoding="utf-8", newline="\n") as f:
-            f.write(f"\n## {steps}\n")
+            f.write(f"\n## Next steps\n\n{checklist(answers, git_done=True, deps_done=True)}\n")
 
     git_done = root is not None
     if git and root is None:
@@ -1305,15 +1302,15 @@ def cmd_new(output_dir: Path, profile: str | None, config_file: Path | None, git
         git_done = _git_init(dest, name, branches, run, failures)
     deps_done = sync and _dependencies_and_tests(dest, answers.get("package_manager", "uv"), run, failures)
     if deps_done and git_done and root is None and (dest / "uv.lock").is_file():
-        print("\nuv.lock was created after the first commit: commit it too (git add uv.lock).")
+        ui.say("\nuv.lock was created after the first commit: commit it too (`git add uv.lock`).")
     if validate:
         _run_step([databricks(), "bundle", "validate", "-t", "dev"] + (["--profile", profile] if profile else []),
                   dest, run, failures)
-    print("\n" + checklist(answers, git_done=git_done, deps_done=deps_done))
+    ui.steps("Next steps:", next_steps(answers, git_done=git_done, deps_done=deps_done))
     if failures:
-        print("\nNot everything finished (the project is kept):")
+        ui.heading("Not everything finished (the project is kept):")
         for failure in failures:
-            print(f"- {failure}")
+            ui.say(f"- {failure}")
         return 1
     return 0
 
@@ -1364,13 +1361,13 @@ def main(argv: list[str] | None = None) -> int:
             pass
     args = build_parser().parse_args(argv)
     if args.version:
-        print(f"dab-init {__version__}")
+        ui.say(f"dab-init {__version__}")
         return 0
     if not args.command:
-        print(COMMANDS)
+        ui.commands(COMMANDS)
         return 0
     if args.command == "add" and not args.asset:
-        print(COMMANDS)
+        ui.commands(COMMANDS)
         return 2
     try:
         if args.command == "new":
@@ -1392,11 +1389,11 @@ def main(argv: list[str] | None = None) -> int:
                 return cmd_add_genie(args.name, project, args.force)
             return cmd_add_job(args.name, project, args.force)
     except StepError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        ui.error(f"Error: {exc}")
         return 1
     except GaveUp as exc:
-        print(f"Error: {exc} Nothing was written.", file=sys.stderr)
+        ui.error(f"Error: {exc} Nothing was written.")
         return 2
     except KeyboardInterrupt:
-        print("\nStopped.", file=sys.stderr)
+        ui.error("\nStopped.")
         return 130

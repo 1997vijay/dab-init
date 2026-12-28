@@ -17,12 +17,12 @@ class Script:
         return answer or default
 
 
-def test_choose_maps_numbers_and_takes_typed_names(monkeypatch, capsys):
+def test_choose_maps_numbers_and_takes_typed_names(monkeypatch):
     for answer, expected in (("2", "b"), ("my-model.v1", "my-model.v1"), ("", "a")):
-        monkeypatch.setattr(cli, "ask", Script(answer))
+        script = Script(answer)
+        monkeypatch.setattr(cli, "ask", script)
         assert cli.choose("Anthropic model", ["a", "b", "c"], "a", cli.check_model) == expected
-    out = capsys.readouterr().out
-    assert "1) a" in out and "2) b" in out and "3) c" in out
+        assert script.asked == ["Anthropic model (1 = a, 2 = b, 3 = c, or type a name)"]
 
 
 def test_choose_rejects_out_of_range_numbers(monkeypatch):
