@@ -1227,7 +1227,7 @@ def cmd_new(output_dir: Path, profile: str | None, config_file: Path | None, git
             ui.error(f"Error: cannot read the answers in {config_file}: {exc}")
             return 2
     else:
-        ui.heading(f"dab-init {__version__}: a new Databricks project")
+        ui.banner("Databricks projects with CI/CD, settings and tests ready", __version__)
         try:
             with ui.waiting("Checking your Databricks sign-in ..."):
                 host = signed_in_host(profile, run)

@@ -15,7 +15,15 @@ import textwrap
 
 LABEL_WIDTH = 36                                                 # where the answers start, so that they form a column
 _CODES = {"bold": "1", "dim": "90", "red": "31", "green": "32", "yellow": "33", "cyan": "36"}
-_SYMBOLS = "✓✗●○›─"
+_SYMBOLS = "✓✗●○›─█╗╔╝╚═║"
+LOGO = [
+    "██████╗  █████╗ ██████╗         ██╗███╗   ██╗██╗████████╗",
+    "██╔══██╗██╔══██╗██╔══██╗        ██║████╗  ██║██║╚══██╔══╝",
+    "██║  ██║███████║██████╔╝ █████╗ ██║██╔██╗ ██║██║   ██║   ",
+    "██║  ██║██╔══██║██╔══██╗ ╚════╝ ██║██║╚██╗██║██║   ██║   ",
+    "██████╔╝██║  ██║██████╔╝        ██║██║ ╚████║██║   ██║   ",
+    "╚═════╝ ╚═╝  ╚═╝╚═════╝         ╚═╝╚═╝  ╚═══╝╚═╝   ╚═╝   ",
+]
 _answered = 0                                                    # rows of the last folded answer, for reject()
 _rejected = 0                                                    # rows of the reason below it, for the next answer
 
@@ -113,6 +121,21 @@ def error(text: str) -> None:
     if fancy(sys.stderr):
         text = text.removeprefix("Error: ")
     say(text, "✗", "red", sys.stderr)
+
+
+def banner(description: str, version: str) -> None:
+    """The name of the tool in the centre of the window, with what it does and its version below it."""
+    if not fancy():
+        print(f"\ndab-init {version}: {description}\n", flush=True)
+        return
+    width = _width()
+    logo = LOGO if len(LOGO[0]) < width else ["dab-init"]
+
+    def centre(text: str, colour: str) -> str:
+        return " " * ((width - len(text)) // 2) + _paint(text, colour)
+
+    lines = [centre(line, "cyan") for line in logo]
+    print("\n" + "\n".join([*lines, "", centre(description, "bold"), centre(f"v{version}", "dim")]) + "\n", flush=True)
 
 
 def heading(text: str) -> None:

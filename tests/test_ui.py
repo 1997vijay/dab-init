@@ -136,6 +136,29 @@ def test_files_show_what_happens_to_them(terminal):
     assert [line.split()[0] for line in lines()] == ["+", "~", "=", "-"]
 
 
+@pytest.mark.parametrize("width", [80, 121, 200])
+def test_the_banner_is_centred_name_description_version(terminal, width):
+    lines = terminal(width=width)
+    ui.banner("What it does", "1.2.3")
+    shown = lines()
+    assert len(shown) == len(ui.LOGO) + 2 and "█" in shown[0]
+    assert shown[-2].strip() == "What it does" and shown[-1].strip() == "v1.2.3"
+    logo = max(map(len, ui.LOGO))
+    for line, length in ((shown[0], logo), (shown[-2], len("What it does")), (shown[-1], len("v1.2.3"))):
+        assert len(line) - len(line.lstrip()) == (width - length) // 2
+
+
+def test_the_banner_in_a_narrow_window_has_the_name_in_letters(terminal):
+    lines = terminal(width=40)
+    ui.banner("What it does", "1.2.3")
+    assert [line.strip() for line in lines()] == ["dab-init", "What it does", "v1.2.3"]
+
+
+def test_the_banner_is_one_line_without_a_terminal(capsys):
+    ui.banner("What it does", "1.2.3")
+    assert capsys.readouterr().out == "\ndab-init 1.2.3: What it does\n\n"
+
+
 # -- questions in a terminal ------------------------------------------------------------------------------------------
 
 def test_an_answer_folds_the_question_to_one_line(terminal):
