@@ -46,8 +46,10 @@ def _merged_bundle(project):
 @pytest.mark.parametrize("combo", COMBOS, ids=_ids)
 def test_project_files_follow_the_answers(render, combo):
     p = render("project", {"project_name": "orders_feed", **HOSTS, **combo}) / "orders_feed"
-    assert (p / "src/orders_feed/common/settings.py").is_file()
+    assert (p / "src/common/settings.py").is_file()
     assert (p / "src/orders_feed/__init__.py").is_file()
+    folders = {"common", "config", "orders_feed"} | ({"orders_feed_etl"} if combo["include_pipeline"] == "yes" else set())
+    assert {d.name for d in (p / "src").iterdir() if d.is_dir()} == folders
     assert (p / "tests/common/test_settings.py").is_file()
     assert (p / ".github/workflows/deploy-dev.yml").is_file()
     assert (p / "docs/CICD_SETUP.md").is_file()
@@ -87,7 +89,7 @@ def test_project_bundle_validates_and_follows_the_house_rules(render, bundle_sch
 
 
 def _settings_json(project):
-    return json.loads((project / "src/orders_feed/config/settings.json").read_text(encoding="utf-8"))
+    return json.loads((project / "src/config/settings.json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("shared", [False, True], ids=["two workspaces", "one workspace"])

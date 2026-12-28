@@ -24,6 +24,6 @@ resources:
 {{- if eq .serverless "yes"}}
       environment:
         dependencies:
-          # Installs this project, so transformations can import {{.package_name}} (src/{{.package_name}}).
+          # Installs this project, so transformations can import {{.package_name}} and common from src/.
           - --editable ${workspace.file_path}
 {{- end}}

@@ -4,7 +4,7 @@
 # MAGIC %md
 # MAGIC # {{.job_name}}
 # MAGIC Run by the `{{.job_name}}` job (`resources/{{.job_name}}.job.yml`), or by hand while you write it.
-# MAGIC `Settings(spark)` takes the values of the job's environment from `src/{{.package_name}}/config/settings.json`, and
+# MAGIC `Settings(spark)` takes the values of the job's environment from `src/config/settings.json`, and
 # MAGIC dev's when you run it by hand.
 
 # COMMAND ----------
@@ -12,9 +12,9 @@
 import os
 import sys
 
-sys.path.insert(0, os.getcwd())  # this notebook's folder (src/) holds the {{.package_name}} package
+sys.path.insert(0, os.getcwd())  # this notebook's folder (src/) holds common/
 
-from {{.package_name}}.common import DBRXLogger, Settings  # noqa: E402
+from common import DBRXLogger, Settings  # noqa: E402
 
 # COMMAND ----------
 
@@ -32,13 +32,13 @@ logger.info(f"{daily.count()} days of trips")
 {{- else -}}
 """{{.job_name}}: run by the {{.job_name}} job (resources/{{.job_name}}.job.yml).
 
-The job passes its environment as --env; Settings takes that environment's values from config/settings.json.
+The job passes its environment as --env; Settings takes that environment's values from src/config/settings.json.
 """
 
 import argparse
 
-from {{.package_name}}.common import DBRXLogger, Settings
-from {{.package_name}}.common.runtime import get_spark
+from common import DBRXLogger, Settings
+from common.runtime import get_spark
 
 
 def main() -> None:

@@ -1,136 +1,51 @@
 {{if eq .setup_catalog "no"}}{{skip "setup_catalog.py"}}{{end -}}
-{{- $schemas := (regexp " *, *").Split .schemas -1 -}}
-{{- $last := "" -}}
-{{- range $schemas}}{{$last = .}}{{end -}}
-{{- /* A schema that only a volume names is created too: the volume needs it. */ -}}
-{{- $volumes := (regexp " *, *").Split .volumes -1 -}}
-{{- if ne .volumes "none"}}{{$all := .schemas}}
-{{- range $volumes}}{{$schema := index ((regexp "[.]").Split . -1) 0}}
-{{- if not ((regexp (printf `(?i)\b%s\b` $schema)).MatchString $all)}}{{$all = printf "%s,%s" $all $schema}}{{end}}
-{{- end}}{{$schemas = (regexp " *, *").Split $all -1}}{{end -}}
-{{- /* One group for both: list it once, with the team's access. */ -}}
-{{- $readers := .readers_group -}}
-{{- if eq $readers .developers_group}}{{$readers = "none"}}{{end -}}
-"""Create one environment's catalog, schemas and volumes, and give each group exactly the access listed below.
+"""Create one environment's catalog, schemas and volumes, and give each group exactly the access listed for it.
 
-The setup_catalog job (resources/setup_catalog.job.yml) runs this file. GitHub Actions deploys and runs that job
-before the rest of the bundle, so everything else finds its catalog, schemas and volumes ready. By hand:
+What to create and who can do what is in src/config/setup_catalog.json. Edit that file; this one only
+carries it out. The setup_catalog job (resources/setup_catalog.job.yml) runs it. GitHub Actions deploys and runs that
+job before the rest of the bundle, so everything else finds its catalog, schemas and volumes ready. By hand:
 
     databricks bundle deploy -t dev --select jobs.setup_catalog
     databricks bundle run -t dev setup_catalog
 
-To add a schema or a volume, add it to SCHEMAS or VOLUMES. To change who can do what, edit the environment's grants. It
-is safe to run again and again: what exists is left as it is, whoever made it, and it never drops anything.
+It is safe to run again and again: what exists is left as it is, whoever made it, and it never drops anything. It
+imports nothing from the project, because it runs before anything else does.
 
-It imports nothing from the project, because it runs before anything else does.
+What goes into setup_catalog.json
+---------------------------------
+"schemas": the schemas to create in every environment's catalog, for example ["raw", "gold"].
+
+"volumes": volumes for files, per schema, for example {"raw": ["landing", "checkpoint"]}. All managed. Their path is
+/Volumes/<catalog>/<schema>/<volume>.
+
+"grants": who can do what, per environment. The names are the bundle's targets. In each:
+    "catalog": {group: [privileges]} on the whole catalog, so on every schema and table in it, now and later.
+    "schemas": {schema: {group: [privileges]}} on that schema only. The group also needs USE CATALOG on the catalog.
+    "volumes": {"schema.volume": {group: [privileges]}} on that volume only: READ VOLUME, WRITE VOLUME. The group
+               also needs USE CATALOG on the catalog and USE SCHEMA on the schema.
+
+The grants are exact for the groups named there. Take a privilege off a list and the next run revokes it; an empty
+list [] takes everything away. Groups that are not named are left alone.
+
+ALL PRIVILEGES is full use of the data: read, write, create. It does not include MANAGE, which lets a group change
+grants and drop the catalog, and which gives no read access by itself. Keep MANAGE off these lists.
+
+Keep a volume either there or in the bundle (resources/*.volume.yml), not in both. To move one out of the bundle, do
+not just delete its YAML: the next deploy then deletes the volume with its files, whatever prevent_destroy says. While
+the YAML is still there, as the identity that deploys it and for each target, run
+    databricks bundle deployment unbind <volume> -t <target>
+and delete the YAML after that. A volume deleted by mistake: UNDROP VOLUME <catalog>.<schema>.<volume>, within 7 days.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import re
 import sys
-from typing import Dict, List, Optional, Sequence
-
-# ---------------------------------------------------------------------------
-# What to create, in every environment's catalog
-# ---------------------------------------------------------------------------
-
-SCHEMAS: List[str] = [{{range $i, $s := $schemas}}{{if $i}}, {{end}}"{{$s}}"{{end}}]
-
-# Volumes for files: {schema: [volumes]}, all managed. Their path is /Volumes/<catalog>/<schema>/<volume>.
-#
-# Keep a volume either here or in the bundle (resources/*.volume.yml), not in both. To move one from the bundle to here,
-# do not just delete its YAML: the next deploy then deletes the volume with its files, whatever prevent_destroy says.
-# While the YAML is still there, as the identity that deploys it and for each target, run
-#     databricks bundle deployment unbind <volume> -t <target>
-# and delete the YAML after that. A volume deleted by mistake: UNDROP VOLUME <catalog>.<schema>.<volume>, within 7 days.
-{{- if ne .volumes "none"}}
-VOLUMES: Dict[str, List[str]] = {
-{{- range $schema := $schemas}}{{$names := ""}}
-{{- range $volumes}}{{$pair := (regexp "[.]").Split . -1}}{{$name := printf `"%s"` (index $pair 1)}}
-{{- if (regexp (printf "(?i)^%s$" $schema)).MatchString (index $pair 0)}}
-{{- if eq $names ""}}{{$names = $name}}{{else if not ((regexp $name).MatchString $names)}}{{$names = printf "%s, %s" $names $name}}{{end}}
-{{- end}}{{end}}
-{{- if ne $names ""}}
-    "{{$schema}}": [{{$names}}],
-{{- end}}{{end}}
-}
-{{- else}}
-# For example: {"{{index $schemas 0}}": ["landing", "checkpoint"]}
-VOLUMES: Dict[str, List[str]] = {}
-{{- end}}
-
-# ---------------------------------------------------------------------------
-# Who can do what, per environment
-# ---------------------------------------------------------------------------
-# "catalog": {group: [privileges]} on the whole catalog, so on every schema and table in it, now and later.
-# "schemas": {schema: {group: [privileges]}} on that schema only. The group also needs USE CATALOG on the catalog.
-# "volumes": {"schema.volume": {group: [privileges]}} on that volume only: READ VOLUME, WRITE VOLUME. The group
-#            also needs USE CATALOG on the catalog and USE SCHEMA on the schema.
-#
-# The lists are exact for the groups named here. Take a privilege off a list and the next run revokes it; an empty
-# list [] takes everything away. Groups that are not named here are left alone.
-#
-# ALL PRIVILEGES is full use of the data: read, write, create. It does not include MANAGE, which lets a group change
-# grants and drop the catalog, and which gives no read access by itself. Keep MANAGE off these lists.
-
-_DEV_GRANTS: Dict[str, dict] = {
-    "catalog": {
-        "{{.developers_group}}": ["ALL PRIVILEGES"],
-    },
-    "schemas": {},
-}
-{{if eq .include_staging "yes"}}
-_STAGING_GRANTS: Dict[str, dict] = {
-    "catalog": {
-        "{{.developers_group}}": ["USE CATALOG", "USE SCHEMA", "SELECT", "READ VOLUME"],
-{{- if ne $readers "none"}}
-        "{{$readers}}": ["USE CATALOG"],
-{{- end}}
-    },
-{{- if ne $readers "none"}}
-    "schemas": {
-        "{{$last}}": {"{{$readers}}": ["USE SCHEMA", "SELECT"]},
-    },
-{{- else}}
-    "schemas": {},
-{{- end}}
-}
-{{end}}
-_PROD_GRANTS: Dict[str, dict] = {
-    "catalog": {
-        # Read-only: only the jobs, which run as the deploy service principal, write to prod.
-        "{{.developers_group}}": ["USE CATALOG", "USE SCHEMA", "SELECT", "READ VOLUME"],
-{{- if ne $readers "none"}}
-        "{{$readers}}": ["USE CATALOG"],
-{{- end}}
-    },
-{{- if ne $readers "none"}}
-    "schemas": {
-        "{{$last}}": {"{{$readers}}": ["USE SCHEMA", "SELECT"]},
-    },
-{{- else}}
-    # For example, a group that reads only {{$last}} (it also needs USE CATALOG in "catalog" above):
-    # "schemas": {"{{$last}}": {"analysts": ["USE SCHEMA", "SELECT"]}},
-    "schemas": {},
-{{- end}}
-}
-
-# The keys are the bundle's targets: the job passes its own as --env.
-GRANTS: Dict[str, Dict[str, dict]] = {
-    "dev": _DEV_GRANTS,
-{{- if eq .include_staging "yes"}}
-    "staging": _STAGING_GRANTS,
-{{- end}}
-    "prod": _PROD_GRANTS,
-}
-
-
-# ---------------------------------------------------------------------------
-# The setup
-# ---------------------------------------------------------------------------
+from pathlib import Path
+from typing import Dict, List
 
 _ALL = "ALL PRIVILEGES"
 # What ALL PRIVILEGES does not cover, so it is granted and revoked on its own.
@@ -144,6 +59,29 @@ class CatalogSetupError(Exception):
     """The setup could not finish. The message says what failed and, for known causes, how to fix it."""
 
 
+def read_config(path: str) -> dict:
+    """The content of setup_catalog.json.
+
+    Raises:
+        CatalogSetupError: The file is missing, or it has a mistake. The message says where.
+    """
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=_without_repeats)
+    except OSError as exc:
+        raise CatalogSetupError(f"Could not read {path}: {exc}. Is it committed and deployed?") from exc
+    except ValueError as exc:
+        raise CatalogSetupError(f"Mistake in {path}: {exc}") from exc
+
+
+def _without_repeats(pairs: list) -> dict:
+    """One JSON object. JSON would silently keep the last of two entries for one group, so that is an error here."""
+    names = [name for name, _ in pairs]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+        raise ValueError(f"{', '.join(repeated)} is there twice in one block.")
+    return dict(pairs)
+
+
 class CatalogSetup:
     """Creates one environment's catalog, schemas and volumes and applies its grants.
 
@@ -154,27 +92,28 @@ class CatalogSetup:
     Args:
         spark: The SparkSession that runs the SQL.
         catalog: Name of the environment's catalog.
-        env: Whose grants to apply: a key of ``grants``.
-        schemas: Schemas to create; SCHEMAS when left out.
-        grants: Grants per environment; GRANTS when left out.
-        volumes: Volumes per schema; VOLUMES when left out.
+        env: Whose grants to apply: a name in the config's "grants".
+        config: What setup_catalog.json holds, from ``read_config()``.
 
     Raises:
         CatalogSetupError: The configuration has a mistake. It is checked here, before any SQL runs.
 
     Example:
-        >>> CatalogSetup(spark, catalog="sales_dev", env="dev").run()
+        >>> CatalogSetup(spark, "sales_dev", "dev", read_config("setup_catalog.json")).run()
     """
 
-    def __init__(self, spark, catalog: str, env: str, schemas: Optional[Sequence[str]] = None,
-                 grants: Optional[Dict[str, Dict[str, dict]]] = None,
-                 volumes: Optional[Dict[str, List[str]]] = None):
+    def __init__(self, spark, catalog: str, env: str, config: dict):
         self.spark = spark
         self.catalog = catalog
         self.env = env
-        self.schemas = list(SCHEMAS if schemas is None else schemas)
-        self.volumes = VOLUMES if volumes is None else volumes
-        self.grants = self._checked_grants(GRANTS if grants is None else grants)
+        if not _NAME.fullmatch(catalog or ""):
+            raise CatalogSetupError(f"'{catalog}' is not a catalog name: use letters, digits, _ and -.")
+        config = self._block(config, "setup_catalog.json", ("schemas", "volumes", "grants"))
+        self.schemas = self._names(config.get("schemas"), "schemas")
+        self.volumes = {schema: self._names(volumes, f"volumes.{schema}")
+                        for schema, volumes in self._block(config.get("volumes", {}), "volumes").items()}
+        self._must_exist(self.volumes, self.schemas, "volumes", "schemas")
+        self.grants = self._checked_grants(self._block(config.get("grants"), "grants"))
 
     def run(self) -> None:
         """Create the catalog, the schemas and the volumes, then apply the grants.
@@ -281,54 +220,64 @@ class CatalogSetup:
             self._sql(f"GRANT {listed} ON {kind} {name} TO `{group}`", f"grant {listed} to '{group}'", needs)
             logger.info(f"Granted {listed} on {name} to '{group}'.")
 
-    def _checked_grants(self, grants: Dict[str, Dict[str, dict]]) -> Dict[str, dict]:
+    def _checked_grants(self, grants: Dict[str, dict]) -> Dict[str, dict]:
         """This environment's grants with privileges in upper case, after checking everything SQL is built from."""
-        if not _NAME.fullmatch(self.catalog or ""):
-            raise CatalogSetupError(f"'{self.catalog}' is not a catalog name: use letters, digits, _ and -.")
-        if not self.schemas or not all(_NAME.fullmatch(schema) for schema in self.schemas):
-            raise CatalogSetupError(f"SCHEMAS needs one or more names of letters, digits, _ and -: {self.schemas}")
-        for schema, volumes in self.volumes.items():
-            if schema not in self.schemas:
-                raise CatalogSetupError(f"VOLUMES names schema '{schema}', which is not in SCHEMAS.")
-            if isinstance(volumes, str):
-                raise CatalogSetupError(f"VOLUMES, '{schema}': give a list, for example [\"landing\"].")
-            if not all(_NAME.fullmatch(volume) for volume in volumes):
-                raise CatalogSetupError(f"VOLUMES, '{schema}': use names of letters, digits, _ and -: {volumes}")
         if self.env not in grants:
-            raise CatalogSetupError(f"GRANTS has no entry for '{self.env}'. It has: {', '.join(grants)}.")
-
-        mine = grants[self.env]
-        unknown = set(mine) - {"catalog", "schemas", "volumes"}
-        if unknown:
-            raise CatalogSetupError(f"GRANTS['{self.env}'] has {sorted(unknown)}; only 'catalog', 'schemas' and "
-                                    "'volumes' count.")
-        checked = {"catalog": self._checked_groups(mine.get("catalog", {})), "schemas": {}, "volumes": {}}
-        for schema, groups in mine.get("schemas", {}).items():
-            if schema not in self.schemas:
-                raise CatalogSetupError(f"GRANTS['{self.env}'] names schema '{schema}', which is not in SCHEMAS.")
-            checked["schemas"][schema] = self._checked_groups(groups)
-        known = [f"{schema}.{volume}" for schema, volumes in self.volumes.items() for volume in volumes]
-        for volume, groups in mine.get("volumes", {}).items():
-            if volume not in known:
-                raise CatalogSetupError(f"GRANTS['{self.env}'] names volume '{volume}', which is not in VOLUMES. Write "
-                                        f"schema.volume. It has: {', '.join(known) or 'none'}.")
-            checked["volumes"][volume] = self._checked_groups(groups)
+            raise CatalogSetupError(f"grants has no entry for '{self.env}'. It has: {', '.join(grants)}.")
+        where = f"grants.{self.env}"
+        mine = self._block(grants[self.env], where, ("catalog", "schemas", "volumes"))
+        checked = {"catalog": self._checked_groups(mine.get("catalog", {}), f"{where}.catalog")}
+        known = {"schemas": self.schemas,
+                 "volumes": [f"{schema}.{volume}" for schema, volumes in self.volumes.items() for volume in volumes]}
+        for kind, names in known.items():
+            blocks = self._block(mine.get(kind, {}), f"{where}.{kind}")
+            self._must_exist(blocks, names, f"{where}.{kind}", kind)
+            checked[kind] = {name: self._checked_groups(groups, f"{where}.{kind}.{name}")
+                             for name, groups in blocks.items()}
         return checked
 
-    def _checked_groups(self, groups: Dict[str, List[str]]) -> Dict[str, List[str]]:
+    def _checked_groups(self, groups: Dict[str, List[str]], where: str) -> Dict[str, List[str]]:
         """{group: [privileges]} with privileges as Databricks spells them, or an error naming the mistake."""
         checked = {}
-        for group, privileges in groups.items():
+        for group, privileges in self._block(groups, where).items():
             if not group or "`" in group:
-                raise CatalogSetupError(f"GRANTS['{self.env}'] has a group name Databricks cannot use: '{group}'.")
-            if isinstance(privileges, str):
-                raise CatalogSetupError(f"GRANTS['{self.env}'], '{group}': give a list, for example [\"SELECT\"].")
+                raise CatalogSetupError(f"{where} has a group name Databricks cannot use: '{group}'.")
+            if not isinstance(privileges, list):
+                raise CatalogSetupError(f"{where}, '{group}': give a list, for example [\"SELECT\"].")
             names = [str(privilege).strip().upper().replace("_", " ") for privilege in privileges]
             wrong = [name for name in names if not re.fullmatch(r"[A-Z ]+", name)]
             if wrong:
-                raise CatalogSetupError(f"GRANTS['{self.env}'], '{group}': not a privilege: {', '.join(wrong)}.")
+                raise CatalogSetupError(f"{where}, '{group}': not a privilege: {', '.join(wrong)}.")
             checked[group] = list(dict.fromkeys(names))
         return checked
+
+    @staticmethod
+    def _block(value: dict, where: str, allowed: tuple = ()) -> dict:
+        """``value``, if it is a {...} block with no other names than the ``allowed`` ones."""
+        if not isinstance(value, dict):
+            raise CatalogSetupError(f"{where} must be a block in braces, not a list or a text.")
+        wrong = [name for name in value if allowed and name not in allowed]
+        if wrong:
+            raise CatalogSetupError(f"{where} has {', '.join(wrong)}; only {', '.join(allowed)} count.")
+        return value
+
+    @staticmethod
+    def _names(value: list, where: str) -> List[str]:
+        """``value``, if it is a list of one or more names that Databricks can use."""
+        if not isinstance(value, list) or not value:
+            raise CatalogSetupError(f"{where} must be a list with one or more names, for example [\"raw\"].")
+        wrong = [str(name) for name in value if not isinstance(name, str) or not _NAME.fullmatch(name)]
+        if wrong:
+            raise CatalogSetupError(f"{where}: use names of letters, digits, _ and -, not {', '.join(wrong)}.")
+        return value
+
+    @staticmethod
+    def _must_exist(names: dict, known: list, where: str, listed_in: str) -> None:
+        """Every name used in one place of the file has to be in the list that creates it."""
+        missing = [name for name in names if name not in known]
+        if missing:
+            raise CatalogSetupError(f"{where} names {', '.join(missing)}, which is not in {listed_in}. That has: "
+                                    f"{', '.join(known) or 'nothing'}.")
 
     def _sql(self, statement: str, doing: str, needs: str = "") -> list:
         """Run one statement and return its rows.
@@ -365,10 +314,11 @@ class CatalogSetup:
 
 
 def main() -> None:
-    """Read the catalog and the environment the job passes, and run the setup."""
+    """Read what the job passes (the catalog, the environment and where the lists are) and run the setup."""
     parser = argparse.ArgumentParser(description="Create an environment's catalog, schemas, volumes and grants.")
     parser.add_argument("--catalog", required=True, help="the target's catalog (${var.catalog})")
     parser.add_argument("--env", required=True, help="whose grants to apply: the bundle target")
+    parser.add_argument("--config", required=True, help="the path of setup_catalog.json")
     args = parser.parse_args()
 
     # Only this logger prints, to the job's output: raising the level for all of Python would add Spark's own noise.
@@ -380,7 +330,8 @@ def main() -> None:
 
     from pyspark.sql import SparkSession          # here, so the tests can import this file without Spark
 
-    CatalogSetup(SparkSession.builder.getOrCreate(), catalog=args.catalog, env=args.env).run()
+    config = read_config(args.config)
+    CatalogSetup(SparkSession.builder.getOrCreate(), args.catalog, args.env, config).run()
 
 
 if __name__ == "__main__":

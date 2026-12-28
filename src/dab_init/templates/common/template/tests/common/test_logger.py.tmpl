@@ -2,7 +2,7 @@
 
 import logging
 
-from {{.package_name}}.common import DBRXLogger
+from common import DBRXLogger
 
 
 def _record(level=logging.INFO, msg="hello"):
@@ -31,5 +31,5 @@ def test_colour_keeps_the_message_readable():
     assert "\033[30m" not in text  # black text disappears on a dark notebook theme
 
 
-def test_logger_is_named_after_the_package():
-    assert DBRXLogger(color=False).get_logger().name == "{{.package_name}}"
+def test_logger_is_named_after_the_project():
+    assert DBRXLogger(color=False).get_logger().name == "{{.project_name}}"

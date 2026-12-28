@@ -2,11 +2,14 @@
 """setup_catalog: what it creates, the access each environment gets, and how it fails. Runs offline."""
 
 import re
+from pathlib import Path
 
 import pytest
 
 import setup_catalog
-from setup_catalog import CatalogSetup, CatalogSetupError
+from setup_catalog import CatalogSetup, CatalogSetupError, read_config
+
+CONFIG = Path(setup_catalog.__file__).parents[1] / "src/config/setup_catalog.json"
 
 READ = ["USE CATALOG", "USE SCHEMA", "SELECT"]
 GRANTS = {
@@ -63,13 +66,28 @@ class _Result:
 
 
 def _run(spark, env="dev", schemas=("raw", "gold"), grants=None, volumes=None):
-    CatalogSetup(spark, "sales", env, schemas=schemas, grants=grants or GRANTS, volumes=volumes or {}).run()
+    config = {"schemas": list(schemas), "volumes": volumes or {}, "grants": grants or GRANTS}
+    CatalogSetup(spark, "sales", env, config).run()
     return spark.changes()
 
 
-@pytest.mark.parametrize("env", sorted(setup_catalog.GRANTS))
-def test_this_projects_schemas_and_grants_are_valid(env):
-    CatalogSetup(FakeSpark(), "sales", env)              # checks SCHEMAS, VOLUMES and GRANTS; raises when one is wrong
+def test_this_projects_setup_catalog_json_is_valid():
+    config = read_config(CONFIG)
+    for env in config.get("grants") or ["dev"]:
+        CatalogSetup(FakeSpark(), "sales", env, config)  # raises when something in the file is wrong
+
+
+@pytest.mark.parametrize(("text", "message"), [
+    ('{"schemas": ["raw",]}', "line 1"),
+    ('{"dev": {"team": ["SELECT"], "team": []}}', "team is there twice"),
+])
+def test_a_mistake_in_the_file_says_where(tmp_path, text, message):
+    path = tmp_path / "setup_catalog.json"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(CatalogSetupError, match=message):
+        read_config(path)
+    with pytest.raises(CatalogSetupError, match="deployed"):
+        read_config(tmp_path / "missing.json")
 
 
 def test_the_first_run_creates_the_catalog_the_schemas_and_the_grants():
@@ -155,20 +173,24 @@ def test_when_the_catalog_cannot_be_created_nothing_else_is_tried():
 @pytest.mark.parametrize(("change", "message"), [
     ({"env": "qa"}, "dev, prod"),
     ({"catalog": "sales`; DROP"}, "catalog"),
-    ({"schemas": []}, "SCHEMAS"),
+    ({"schemas": []}, "schemas must be a list"),
+    ({"schema": ["raw"]}, "schema;"),
+    ({"schemas": ["raw", "gold", 7]}, "not 7"),
     ({"grants": {"dev": {"catalog": {}, "schemas": {"golden": {"readers": READ}}}}}, "golden"),
     ({"grants": {"dev": {"catalogs": {}}}}, "catalogs"),
+    ({"grants": ["dev"]}, "grants must be a block"),
     ({"volumes": {"rawdata": ["landing"]}}, "rawdata"),
     ({"volumes": {"raw": "landing"}}, "list"),
-    ({"volumes": {"raw": ["land`ing"]}}, "VOLUMES"),
+    ({"volumes": ["raw.landing"]}, "volumes must be a block"),
+    ({"volumes": {"raw": ["land`ing"]}}, "volumes.raw"),
     ({"volumes": {"raw": ["landing"]}, "grants": {"dev": {"volumes": {"landing": {}}}}}, "raw.landing"),
     ({"grants": {"dev": {"catalog": {"readers": "SELECT"}}}}, "list"),
 ])
 def test_mistakes_in_the_configuration_are_found_before_any_sql_runs(change, message):
     spark = FakeSpark()
+    target = {key: change.pop(key, value) for key, value in (("catalog", "sales"), ("env", "dev"))}
     with pytest.raises(CatalogSetupError, match=message):
-        CatalogSetup(**{"spark": spark, "catalog": "sales", "env": "dev", "schemas": ["raw", "gold"],
-                        "grants": GRANTS, "volumes": {}, **change})
+        CatalogSetup(spark, **target, config={"schemas": ["raw", "gold"], "volumes": {}, "grants": GRANTS, **change})
     assert spark.ran == []
 
 

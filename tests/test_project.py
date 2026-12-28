@@ -51,30 +51,6 @@ def test_package_manager_detection(spaced_tmp, files, expected):
     assert project.package_manager(spaced_tmp) == expected
 
 
-def test_package_names_from_pyproject_and_src(spaced_tmp):
-    a = spaced_tmp / "a"
-    _write(a / "pyproject.toml", '[project]\nname = "Orders-Feed"\nversion = "1"\n')
-    (a / "src" / "orders_feed").mkdir(parents=True)
-    (a / "src" / "other").mkdir()
-    assert project.package_names(a) == ["orders_feed"]
-    b = spaced_tmp / "b"
-    _write(b / "src" / "beta" / "__init__.py", "")
-    _write(b / "src" / "alpha" / "__init__.py", "")
-    (b / "src" / "not_a_package").mkdir()
-    assert project.package_names(b) == ["alpha", "beta"]
-    assert project.package_names(spaced_tmp / "empty") == []
-
-
-def test_package_names_match_the_folder_case_exactly(spaced_tmp):
-    # Windows and macOS answer is_dir() for src/consumerreviews when the folder is src/ConsumerReviews.
-    _write(spaced_tmp / "pyproject.toml", '[project]\nname = "ConsumerReviews"\nversion = "1"\n')
-    _write(spaced_tmp / "src" / "ConsumerReviews" / "01_ingest.py", "# Databricks notebook source\n")
-    (spaced_tmp / "src" / "utils").mkdir()
-    assert project.package_names(spaced_tmp) == []
-    _write(spaced_tmp / "src" / "ConsumerReviews" / "__init__.py", "")
-    assert project.package_names(spaced_tmp) == ["ConsumerReviews"]
-
-
 @pytest.mark.parametrize("host, node", [
     ("https://adb-1.2.azuredatabricks.net", "Standard_D4ds_v5"),
     ("https://1.2.gcp.databricks.com", "n2-highmem-4"),

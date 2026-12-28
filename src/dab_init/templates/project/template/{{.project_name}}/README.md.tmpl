@@ -1,7 +1,7 @@
 # {{.project_name}}
 
 A Databricks bundle project created by dab-init: {{if eq .include_job "yes"}}a job, {{end}}{{if eq .include_pipeline "yes"}}a Lakeflow pipeline, {{end}}shared code in
-`src/{{.package_name}}/common/`, tests, and GitHub Actions that deploy `{{.dev_branch}}` to dev and `main` to prod.
+`src/common/`, tests, and GitHub Actions that deploy `{{.dev_branch}}` to dev and `main` to prod.
 
 ## Getting started
 
@@ -27,9 +27,13 @@ A Databricks bundle project created by dab-init: {{if eq .include_job "yes"}}a j
 
 - `databricks.yml`: bundle settings, variables, the dev{{if eq .include_staging "yes"}}, staging{{end}} and prod targets
 - `resources/`: {{if eq .setup_catalog "yes"}}the catalog setup job{{if eq .include_pipeline "yes"}}, the schema{{end}}{{else}}the schema{{end}}{{if and (eq .include_volume "yes") (ne .setup_catalog "yes")}}, the volume{{end}}{{if eq .include_job "yes"}}, the job{{end}}{{if eq .include_pipeline "yes"}}, the pipeline{{end}}
-{{if eq .setup_catalog "yes"}}- `src/setup_catalog.py`: the catalog, schemas and volumes, and who can do what in each environment
-{{end}}- `src/{{.package_name}}/common/`: `Settings`, `DBRXLogger`, `get_spark` / `get_dbutils`
-- `src/{{.package_name}}/config/settings.json`: each environment's catalog, secret scope and your own values
+{{if eq .setup_catalog "yes"}}- `src/setup_catalog.py`: creates what `src/config/setup_catalog.json` lists
+{{end}}- `src/{{.package_name}}/`: this project's own Python code
+- `src/common/`: `Settings`, `DBRXLogger`, `get_spark` / `get_dbutils`
+- `src/config/settings.json`: each environment's catalog, secret scope and your own values
+{{- if eq .setup_catalog "yes"}}
+- `src/config/setup_catalog.json`: the schemas and volumes, and who can do what in each environment
+{{- end}}
 {{- if eq .include_job "yes"}}
 - `src/{{.job_name}}.py`: the job's {{if eq .task_type "notebook"}}notebook{{else}}Python file{{end}}
 {{- end}}

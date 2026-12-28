@@ -8,12 +8,13 @@ CLI's `default-python` template. On top of the bundle it writes:
 
 - **GitHub Actions workflows**: a push to `develop` deploys dev and a push to `main` deploys prod. An optional
   `staging` branch deploys a staging workspace. Prod and staging show the plan and deploy exactly that plan.
-- **`src/setup_catalog.py`**: a job that creates each environment's catalog and schemas and gives every group its
-  access, with different grants for dev and prod. The workflows run it before each deploy.
+- **`src/setup_catalog.py`**: a job that creates each environment's catalog, schemas and volumes and gives every group its
+  access, with different grants for dev and prod. The lists are in `src/config/setup_catalog.json`. The workflows run it before
+  each deploy.
 - **`docs/CICD_SETUP.md`**: the one-time setup (service principals, grants, GitHub environments, sign-in),
   filled in with your project's names and values.
-- **`src/<package>/common/`**: a logger, Spark/dbutils helpers and `Settings(spark)`, which picks the dev,
-  staging or prod values from `config/settings.json`. Notebooks need no widgets: the job passes its environment.
+- **`src/common/`**: a logger, Spark/dbutils helpers and `Settings(spark)`, which picks the dev,
+  staging or prod values from `src/config/settings.json`. Notebooks need no widgets: the job passes its environment.
 - Offline tests, an optional sample job and Lakeflow pipeline, and `AGENTS.md` for coding agents.
 
 It never deploys, never edits your `databricks.yml` and never pushes to GitHub.
@@ -75,7 +76,7 @@ secret scopes, catalog grants). The same list is added to the end of `docs/CICD_
 ```text
 dab-init new [OUTPUT_DIR]          create a project
 dab-init add workflows             add the GitHub Actions workflows and docs/CICD_SETUP.md
-dab-init add common                add src/<package>/common/ and tests/common/
+dab-init add common                add src/common/, src/config/ and tests/common/
 dab-init add catalog               add the job that creates the catalog, schemas and grants
 dab-init add volume NAME           add a Unity Catalog volume for files
 dab-init add job NAME              add a job and its notebook or Python file
@@ -184,22 +185,27 @@ after three tries the command stops without writing anything.
   - checks the production targets against the house rules and prints the YAML to paste for each finding;
   - if you choose staging and the bundle has no `staging` target, prints one to paste.
 - **`add common`**:
-  - asks which package when there are several;
-  - fills `config/settings.json` from the targets in `databricks.yml`, staging included;
+  - writes `src/common/`, its tests and `src/config/settings.json`;
+  - fills `settings.json` from the targets in `databricks.yml`, staging included;
   - names the jobs that don't pass `env` yet, with the YAML to paste;
-  - `--force` moves an older dab-init project to `config/settings.json`. Copy values you added to the
-    old `settings.py` over first. An existing `settings.json` is never replaced.
+  - `--force` renews `src/common/` and its tests. An existing `settings.json` is never replaced;
+  - in a project of dab-init 0.7 or older, `common/` and `config/` are in `src/<package>/`. `--force` moves them to `src/`,
+    changes the imports (`from my_project.common import` becomes `from common import`) and the paths in your files, and lists
+    all of it before it asks. The other `add` commands ask you to do this first. Projects of 0.3 or older kept the values
+    in `settings.py`: copy the ones you added to `src/config/settings.json`.
 - **`add catalog`**:
   - asks for the schemas, your team's group and an optional read-only group;
-  - writes `src/setup_catalog.py`, its job and its tests, with grants for each target the bundle has;
-  - asks which volumes to create, as `schema.volume`, and puts them in `VOLUMES`;
-  - `--force` renews the class and keeps your lists: `SCHEMAS`, `VOLUMES` and the grants;
+  - asks which volumes to create, as `schema.volume`;
+  - writes `src/setup_catalog.py`, its job and its tests, and `src/config/setup_catalog.json`, with grants for each target
+    the bundle has;
+  - `--force` renews the script, the job and the tests. It never replaces an existing `setup_catalog.json`. In a project of
+    dab-init 0.6 or older it moves the lists from the script into that file;
   - run `dab-init add workflows --force` afterwards, so GitHub Actions runs the job before each deploy.
 - **`add volume NAME`**:
-  - asks for the schema: by default the first one the setup job creates, or the bundle's own;
-  - in a project with the setup job, writes nothing and shows the line to add to `VOLUMES`: the job skips a volume that
-    already exists, and a deploy fails on it;
-  - otherwise writes `resources/NAME.volume.yml`, a managed volume that the bundle refuses to delete outside dev;
+  - in a project with the setup job, writes nothing and shows the line to add to `setup_catalog.json`: the job skips a
+    volume that already exists, and a deploy fails on it;
+  - otherwise asks for the schema: by default the bundle's own;
+  - then writes `resources/NAME.volume.yml`, a managed volume that the bundle refuses to delete outside dev;
   - where the bundle has a target in development mode, gives each deployer their own volume there.
 - **`add job NAME`**:
   - asks for a notebook or a Python file, serverless or a job cluster, and an optional daily schedule;
@@ -226,15 +232,17 @@ after three tries the command stops without writing anything.
 my_project/
 ├── databricks.yml                 the bundle: dev, [staging,] prod targets
 ├── resources/
-│   ├── setup_catalog.job.yml      creates the catalog, schemas and grants
+│   ├── setup_catalog.job.yml      creates the catalog, schemas, volumes and grants
 │   ├── my_project.schema.yml      a schema resource (with a pipeline, or without the setup job)
 │   ├── landing.volume.yml         a volume for files (optional)
 │   ├── my_project_job.job.yml     the sample job (optional)
 │   └── my_project_etl.pipeline.yml  the Lakeflow pipeline (optional)
 ├── src/
-│   ├── my_project/common/         logger.py, runtime.py, settings.py
-│   ├── my_project/config/         settings.json: each environment's catalog, secret scope and your own values
-│   ├── setup_catalog.py           SCHEMAS, the grants per environment, and the class that applies them
+│   ├── my_project/                your project's own Python code
+│   ├── common/                    logger.py, runtime.py, settings.py
+│   ├── config/                    settings.json: each environment's catalog, secret scope and your own values
+│   │                              setup_catalog.json: the schemas, the volumes and the grants per environment
+│   ├── setup_catalog.py           the class that creates and grants what setup_catalog.json lists
 │   └── my_project_job.py          the job's notebook or Python file
 ├── tests/                         offline tests (tests/common runs without a workspace)
 ├── .github/workflows/             deploy-dev.yml, deploy-prod.yml [, deploy-staging.yml, pr-checks.yml]
@@ -263,36 +271,48 @@ my_project/
 
 ### Catalog, schemas and grants
 
-`src/setup_catalog.py` starts with what to create and who can do what in each environment:
+`src/config/setup_catalog.json` lists what to create and who can do what in each environment. The top of
+`src/setup_catalog.py` explains the format; you never edit the script itself.
 
-```python
-SCHEMAS = ["raw", "silver", "gold"]
-VOLUMES = {"raw": ["landing", "checkpoint"]}
-
-_DEV_GRANTS = {
-    "catalog": {"SALES_DEVELOPER": ["ALL PRIVILEGES"]},
-    "schemas": {},
-}
-_PROD_GRANTS = {
-    "catalog": {
-        "SALES_DEVELOPER": ["USE CATALOG", "USE SCHEMA", "SELECT", "READ VOLUME"],
-        "SALES_READER": ["USE CATALOG"],
+```json
+{
+  "schemas": ["raw", "silver", "gold"],
+  "volumes": {
+    "raw": ["landing", "checkpoint"]
+  },
+  "grants": {
+    "dev": {
+      "catalog": {
+        "SALES_DEVELOPER": ["ALL PRIVILEGES"]
+      }
     },
-    "schemas": {"gold": {"SALES_READER": ["USE SCHEMA", "SELECT"]}},
+    "prod": {
+      "catalog": {
+        "SALES_DEVELOPER": ["USE CATALOG", "USE SCHEMA", "SELECT", "READ VOLUME"],
+        "SALES_READER": ["USE CATALOG"]
+      },
+      "schemas": {
+        "gold": {
+          "SALES_READER": ["USE SCHEMA", "SELECT"]
+        }
+      }
+    }
+  }
 }
 ```
 
+- **Catalog names** are not in it: the job gets its catalog from `databricks.yml`.
 - **Volumes** are created when they are missing, so one that somebody made by hand is no problem. `"volumes":
-  {"raw.landing": {group: [...]}}` in the grants gives a group access to one volume.
+  {"raw.landing": {group: [...]}}` in an environment's grants gives a group access to one volume.
 - **Moving a volume out of the bundle:** don't just delete its YAML. The next deploy then deletes the volume and its files,
   `prevent_destroy` or not. While the YAML is still there, run `databricks bundle deployment unbind <volume> -t <target>` as
   whoever deploys that target, then delete the YAML. A volume deleted by mistake comes back with `UNDROP VOLUME`, within 7
   days.
-
 - **Exact lists:** a privilege you take off a list is revoked by the next run, and `[]` takes everything away. Groups
   that are not named are left alone.
 - **Order:** the workflows deploy only this job (`bundle deploy --select`), run it, then deploy the rest.
-- **Errors:** the configuration is checked before any SQL runs. A failed catalog or schema stops the job. A failed
+- **Errors:** the file is checked before any SQL runs, and by the project's tests. The error names the place, for example
+  `grants.prod.schemas names golden, which is not in schemas`. A failed catalog, schema or volume stops the job. A failed
   grant doesn't stop the other grants, but still fails the run. Known causes come with the fix.
 - **It never drops anything**, and it runs on serverless compute, which catalogs in Default Storage need.
 - **One-time access:** each deploy service principal needs `CREATE CATALOG` on the metastore, and the groups must
@@ -300,7 +320,7 @@ _PROD_GRANTS = {
 
 ### Settings in your code
 
-`src/<package>/config/settings.json` has one block per environment, filled in from `databricks.yml`:
+`src/config/settings.json` has one block per environment, filled in from `databricks.yml`:
 
 ```json
 {
@@ -312,7 +332,7 @@ _PROD_GRANTS = {
 `Settings(spark)` gives you the block of the environment the code runs in. The code is the same in every project:
 
 ```python
-from my_project.common import Settings
+from common import Settings
 
 settings = Settings(spark)                       # or Settings(spark, env_override="prod")
 settings.CATALOG_NAME, settings.SCOPE, settings.ENV

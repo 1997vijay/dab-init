@@ -94,7 +94,8 @@ def test_new_says_when_a_volume_adds_a_schema(cli_env, git_env, temp_root, confi
     given = json.loads(path.read_text(encoding="utf-8"))
     path.write_text(json.dumps({**given, "schemas": "raw,gold", "volumes": "raw.landing,godl.exports"}), encoding="utf-8")
     assert new(spaced_tmp / "a", path, subprocess.run, git=False, sync=False) == 0
-    assert "also creates the schema godl," in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "also creates the schema godl," in out and "src/config/setup_catalog.json" in out
     path.write_text(json.dumps({**given, "schemas": "raw,gold", "volumes": "raw.landing"}), encoding="utf-8")
     assert new(spaced_tmp / "b", path, subprocess.run, git=False, sync=False) == 0
     assert "also creates" not in capsys.readouterr().out
@@ -129,11 +130,12 @@ def test_new_inside_a_repo_puts_workflows_at_the_repo_root(cli_env, git_env, tem
     assert _git(repo, "rev-list", "--all") == []
 
 
-def test_new_refuses_a_project_name_python_cannot_import(cli_env, git_env, temp_root, config, spaced_tmp, capsys):
+@pytest.mark.parametrize("name", ["json", "common", "config"])         # every project has src/common and src/config
+def test_new_refuses_a_project_name_python_cannot_import(cli_env, git_env, temp_root, config, spaced_tmp, capsys, name):
     out = spaced_tmp / "projects"
     out.mkdir()
-    assert new(out, config(project_name="json"), Runner()) == 1
-    assert "json" in "".join(capsys.readouterr())
+    assert new(out, config(project_name=name), Runner()) == 1
+    assert f"'{name}'" in "".join(capsys.readouterr())
     assert list(out.iterdir()) == [] and list(temp_root.iterdir()) == []
 
 

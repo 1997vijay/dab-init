@@ -1,3 +1,4 @@
+{{if or (eq .package_name "common") (eq .package_name "config")}}{{fail "'%s' cannot be the project name: every project has the folders src/common and src/config. Pick another name." .package_name}}{{end -}}
 {
   "template": "project",
   "answers": {

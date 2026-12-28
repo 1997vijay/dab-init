@@ -1,9 +1,9 @@
 {
   "welcome_message": "Adding common/ (logger, runtime, settings).",
   "properties": {
-    "package_name": {
+    "project_name": {
       "type": "string",
-      "description": "Python package the common folder goes into (src/<package>)",
+      "description": "Project name, shown in the log lines",
       "order": 1,
       "pattern": "^[a-z][a-z0-9_]*$",
       "pattern_match_failure_message": "Use lowercase letters, digits and underscores, starting with a letter."

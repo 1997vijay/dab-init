@@ -1,6 +1,5 @@
 """volume asset: a Unity Catalog volume as a bundle resource, optional in `new` and `add catalog`."""
 
-import ast
 import json
 import re
 
@@ -60,10 +59,9 @@ def test_a_new_project_has_no_volume_unless_asked(render):
 
 
 def _lists(project):
-    """SCHEMAS and VOLUMES of the project's setup script."""
-    tree = ast.parse((project / "src/setup_catalog.py").read_text(encoding="utf-8"))
-    values = {n.target.id: n.value for n in tree.body if isinstance(n, ast.AnnAssign)}
-    return ast.literal_eval(values["SCHEMAS"]), ast.literal_eval(values["VOLUMES"])
+    """The schemas and the volumes of the project's setup job."""
+    config = json.loads((project / "src/config/setup_catalog.json").read_text(encoding="utf-8"))
+    return config["schemas"], config["volumes"]
 
 
 def test_with_the_setup_job_volumes_go_into_the_schemas_you_name(render):
@@ -71,7 +69,7 @@ def test_with_the_setup_job_volumes_go_into_the_schemas_you_name(render):
     p = _project(render, schemas="bronze, silver,gold", volumes="bronze.inbox, silver.exports,bronze.archive")
     assert not list((p / "resources").glob("*.volume.yml"))
     assert _lists(p) == (["bronze", "silver", "gold"], {"bronze": ["inbox", "archive"], "silver": ["exports"]})
-    assert "VOLUMES" in (p / "AGENTS.md").read_text(encoding="utf-8")
+    assert "setup_catalog.json" in (p / "AGENTS.md").read_text(encoding="utf-8")
     answers = json.loads((p / ".dab-init.json").read_text(encoding="utf-8"))["answers"]
     assert answers["volumes"] == "bronze.inbox, silver.exports,bronze.archive"
 
@@ -80,7 +78,8 @@ def test_a_schema_that_only_a_volume_names_is_created_too(render):
     # The setup job refuses a volume in a schema it does not create. The readers keep the last schema of the list.
     p = _project(render, schemas="raw,gold", volumes="docs.files,RAW.landing,raw.landing", readers_group="readers")
     assert _lists(p) == (["raw", "gold", "docs"], {"raw": ["landing"], "docs": ["files"]})
-    assert '"gold": {"readers":' in (p / "src/setup_catalog.py").read_text(encoding="utf-8")
+    config = json.loads((p / "src/config/setup_catalog.json").read_text(encoding="utf-8"))
+    assert list(config["grants"]["prod"]["schemas"]) == ["gold"]
 
 
 def test_an_answers_file_of_an_older_version_keeps_its_volume(render):

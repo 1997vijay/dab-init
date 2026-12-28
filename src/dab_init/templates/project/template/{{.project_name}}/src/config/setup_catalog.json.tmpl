@@ -1,0 +1,62 @@
+{{if eq .setup_catalog "no"}}{{skip "setup_catalog.json"}}{{end -}}
+{{- $schemas := (regexp " *, *").Split .schemas -1 -}}
+{{- $last := "" -}}
+{{- range $schemas}}{{$last = .}}{{end -}}
+{{- /* A schema that only a volume names is created too: the volume needs it. */ -}}
+{{- $volumes := (regexp " *, *").Split .volumes -1 -}}
+{{- if ne .volumes "none"}}{{$all := .schemas}}
+{{- range $volumes}}{{$schema := index ((regexp "[.]").Split . -1) 0}}
+{{- if not ((regexp (printf `(?i)\b%s\b` $schema)).MatchString $all)}}{{$all = printf "%s,%s" $all $schema}}{{end}}
+{{- end}}{{$schemas = (regexp " *, *").Split $all -1}}{{end -}}
+{{- /* One group for both: list it once, with the team's access. */ -}}
+{{- $readers := .readers_group -}}
+{{- if eq $readers .developers_group}}{{$readers = "none"}}{{end -}}
+{{- $readonly := "prod" -}}
+{{- if eq .include_staging "yes"}}{{$readonly = "staging,prod"}}{{end -}}
+{
+  "schemas": [{{range $i, $s := $schemas}}{{if $i}}, {{end}}"{{$s}}"{{end}}],
+{{- if eq .volumes "none"}}
+  "volumes": {},
+{{- else}}
+  "volumes": {
+{{- $comma := ""}}
+{{- range $schema := $schemas}}{{$names := ""}}
+{{- range $volumes}}{{$pair := (regexp "[.]").Split . -1}}{{$name := printf `"%s"` (index $pair 1)}}
+{{- if (regexp (printf "(?i)^%s$" $schema)).MatchString (index $pair 0)}}
+{{- if eq $names ""}}{{$names = $name}}{{else if not ((regexp $name).MatchString $names)}}{{$names = printf "%s, %s" $names $name}}{{end}}
+{{- end}}{{end}}
+{{- if ne $names ""}}{{$comma}}{{$comma = ","}}
+    "{{$schema}}": [{{$names}}]
+{{- end}}{{end}}
+  },
+{{- end}}
+  "grants": {
+    "dev": {
+      "catalog": {
+        "{{.developers_group}}": ["ALL PRIVILEGES"]
+      },
+      "schemas": {},
+      "volumes": {}
+    }
+{{- range (regexp ",").Split $readonly -1}},
+    "{{.}}": {
+      "catalog": {
+        "{{$.developers_group}}": ["USE CATALOG", "USE SCHEMA", "SELECT", "READ VOLUME"]
+{{- if ne $readers "none"}},
+        "{{$readers}}": ["USE CATALOG"]
+{{- end}}
+      },
+{{- if ne $readers "none"}}
+      "schemas": {
+        "{{$last}}": {
+          "{{$readers}}": ["USE SCHEMA", "SELECT"]
+        }
+      },
+{{- else}}
+      "schemas": {},
+{{- end}}
+      "volumes": {}
+    }
+{{- end}}
+  }
+}

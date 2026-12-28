@@ -6,7 +6,7 @@ import pytest
 
 from helpers import load_yaml, merge, minimal_bundle, schema_errors
 
-BASE = {"job_name": "orders_daily", "package_name": "orders_feed"}
+BASE = {"job_name": "orders_daily"}
 
 
 def _job(out, name="orders_daily"):
@@ -31,7 +31,7 @@ def test_notebook_reads_settings_without_widgets(render):
     text = (render("job", BASE) / "src" / "orders_daily.py").read_text(encoding="utf-8")
     assert text.startswith("# Databricks notebook source")
     assert "widgets" not in text
-    assert "from orders_feed.common import" in text and re.search(r"^settings = Settings\(spark\)$", text, re.M)
+    assert "from common import" in text and re.search(r"^settings = Settings\(spark\)$", text, re.M)
     assert "SCHEMA_NAME" not in text and "settings.table" not in text      # the user's Settings has no schema
 
 

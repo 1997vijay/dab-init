@@ -56,8 +56,8 @@ def checklist(answers: dict, *, git_done: bool, deps_done: bool) -> str:
         steps.append("Let the deploy service principals create the catalogs: a metastore admin runs the GRANT CREATE "
                      "CATALOG in docs/CICD_SETUP.md step 2. The first deploy then creates them")
         steps.append(f"Create the account group{'s' if len(groups) != 1 else ''} {' and '.join(groups)}, "
-                     "and check who gets what in src/setup_catalog.py" if groups else
-                     "Check that the groups in src/setup_catalog.py exist at account level")
+                     "and check who gets what in src/config/setup_catalog.json" if groups else
+                     "Check that the groups in src/config/setup_catalog.json exist at account level")
     else:
         steps.append(f"Check that {catalogs} and the deploy service principals have the grants in docs/CICD_SETUP.md "
                      "step 2")

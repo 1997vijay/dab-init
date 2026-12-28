@@ -8,13 +8,6 @@
       "pattern": "^[a-z][a-z0-9_]*$",
       "pattern_match_failure_message": "Use lowercase letters, digits and underscores, starting with a letter."
     },
-    "package_name": {
-      "type": "string",
-      "description": "Python package with common/ (src/<package>)",
-      "order": 2,
-      "pattern": "^[a-z][a-z0-9_]*$",
-      "pattern_match_failure_message": "Use lowercase letters, digits and underscores, starting with a letter."
-    },
     "task_type": {
       "type": "string",
       "default": "notebook",

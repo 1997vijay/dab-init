@@ -28,7 +28,7 @@ class DBRXLogger(logging.Formatter):
     Args:
         log_level: DEBUG, INFO, WARNING, ERROR or CRITICAL.
         color: True or False to force colour on or off; None (default) colours only in a notebook.
-        name: Logger name; defaults to this project's package name.
+        name: Logger name; defaults to this project's name.
     """
 
     RESET = "\033[0m"
@@ -46,7 +46,7 @@ class DBRXLogger(logging.Formatter):
         super().__init__(datefmt="%Y-%m-%d %H:%M:%S")
         self.color = in_notebook() if color is None else color
         level = getattr(logging, log_level.upper())
-        self.logger = logging.getLogger(name or __name__.split(".")[0])
+        self.logger = logging.getLogger(name or "{{.project_name}}")
         self.logger.propagate = False
         self.logger.setLevel(level)
         self.logger.handlers.clear()  # building it again (notebook re-run) must not duplicate lines

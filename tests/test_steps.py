@@ -110,8 +110,8 @@ def test_pip_installed_templates_render_without_compiled_files(render, spaced_tm
     compileall.compile_dir(installed, quiet=1)                  # what pip does when it installs the wheel
     assert list(installed.rglob("*.pyc"))
     monkeypatch.setattr(steps, "TEMPLATES", installed)
-    out = render("common", {"package_name": "orders"})
-    assert (out / "src" / "orders" / "common" / "logger.py").is_file()
+    out = render("common", {"project_name": "orders"})
+    assert (out / "src" / "common" / "logger.py").is_file()
     assert not list(out.rglob("__pycache__")) and not list(out.rglob("*.pyc"))
 
 

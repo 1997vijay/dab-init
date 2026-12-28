@@ -1,4 +1,4 @@
-"""Reading an existing project: its bundle, git root, package manager, Python package and house-rule gaps."""
+"""Reading an existing project: its bundle, git root, package manager and house-rule gaps."""
 
 from __future__ import annotations
 
@@ -91,40 +91,6 @@ def package_manager(project: Path) -> str | None:
     if any(project.glob("requirements*.txt")):
         return "pip"
     return None
-
-
-def pyproject_name(pyproject: Path) -> str | None:
-    if not pyproject.is_file():
-        return None
-    text = pyproject.read_text(encoding="utf-8-sig", errors="replace")
-    try:
-        import tomllib                                    # Python 3.11+
-        name = tomllib.loads(text).get("project", {}).get("name")
-        return name if isinstance(name, str) else None
-    except ImportError:
-        pass
-    except Exception:                                     # not valid TOML: fall back to reading the line
-        pass
-    section = re.search(r"^\[project\]\s*$(.*?)(?=^\[|\Z)", text, re.M | re.S)
-    m = section and re.search(r"""^\s*name\s*=\s*["']([^"']+)["']""", section.group(1), re.M)
-    return m.group(1) if m else None
-
-
-def package_names(project: Path) -> list[str]:
-    """The project's Python packages under src/: the pyproject name if that folder exists, else every package.
-
-    Folder names are compared exactly, capitals included: Windows and macOS also say src/consumerreviews exists
-    when the folder is src/ConsumerReviews, and `import consumerreviews` would not find that folder.
-    """
-    project = Path(project)
-    src = project / "src"
-    folders = sorted(d.name for d in src.iterdir() if d.is_dir()) if src.is_dir() else []
-    name = pyproject_name(project / "pyproject.toml")
-    if name:
-        normalised = re.sub(r"[-.]+", "_", name).lower()
-        if normalised in folders:
-            return [normalised]
-    return [f for f in folders if (src / f / "__init__.py").is_file()]
 
 
 def node_type_for(host: str) -> str:

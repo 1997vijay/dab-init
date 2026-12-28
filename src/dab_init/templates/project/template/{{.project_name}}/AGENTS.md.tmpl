@@ -11,22 +11,23 @@ This is a Databricks bundle project (`databricks.yml`). Keep its conventions:
 - **Prod rules.** Prod is deployed only by the prod deploy service principal, so it lives in that service
   principal's folder and runs as it; never set `root_path` to `/Workspace/Shared` or a person's folder.
   Prod permissions go to service principals and groups, not people.
-- **Settings.** Code gets the catalog and secret scope from `Settings(spark)` (`{{.package_name}}.common`). The values are in
-  `src/{{.package_name}}/config/settings.json`, one block per environment; add new values there and leave `common/settings.py`
+- **Settings.** Code gets the catalog and secret scope from `Settings(spark)` (`from common import Settings`). The values are in
+  `src/config/settings.json`, one block per environment; add new values there and leave `src/common/settings.py`
   as it is. The job's `env` parameter picks the environment, and it is dev when there is none. So every job that uses
   `Settings` passes it: a notebook job has the job parameter `env` with the default `${bundle.target}`, a Python-file task
   passes `--env ${bundle.target}` and gives it to `Settings(spark, env_override=...)`. Notebooks define no widget for it.
   Keep the file in step with `databricks.yml`. No secret values in it, only the names of secrets. Do not hard-code
   catalogs, schemas, hosts or secret values elsewhere.
 {{if or (ne .setup_catalog "yes") (eq .include_pipeline "yes")}}  Refer to the schema as `${resources.schemas.{{.project_name}}.name}` in resources: development mode renames it.
-{{end}}{{if eq .setup_catalog "yes"}}- **Catalog, schemas, volumes and grants** come from the `setup_catalog` job (`src/setup_catalog.py`), not from bundle
-  resources. GitHub Actions runs it before every deploy. Add a schema to `SCHEMAS` and a volume to `VOLUMES`, never as a
-  `resources/*.yml`: a deploy fails on one that already exists. Change access in the environment's grants
-  (`_DEV_GRANTS`, `_PROD_GRANTS`{{if eq .include_staging "yes"}}, `_STAGING_GRANTS`{{end}}): what is taken off a list is revoked. Never add a `DROP` to it, and
-  never grant `MANAGE` in prod. It is the one job that takes parameters (`--catalog`, `--env`).
+{{end}}{{if eq .setup_catalog "yes"}}- **Catalog, schemas, volumes and grants** come from the `setup_catalog` job, not from bundle resources. GitHub Actions
+  runs it before every deploy. They are listed in `src/config/setup_catalog.json`; the docstring of
+  `src/setup_catalog.py` explains the format. Add a schema to `schemas` and a volume to `volumes`, never as a
+  `resources/*.yml`: a deploy fails on one that already exists. Change access in the environment's block of `grants`: what
+  is taken off a list is revoked. Never grant `MANAGE` in prod. Leave `src/setup_catalog.py` as it is, and never add a
+  `DROP` to it. It is the one job that takes parameters (`--catalog`, `--env`, `--config`).
 {{end}}{{if and (eq .include_volume "yes") (ne .setup_catalog "yes")}}- **Volume.** `resources/{{.volume_name}}.volume.yml` declares the `{{.volume_name}}` volume. Refer to its path as
   `${resources.volumes.{{.volume_name}}.volume_path}` in resources: in dev each deployer has their own.
-{{end}}- **Shared code.** `src/{{.package_name}}/common/` is imported from `src/` (no wheel). Notebooks in `src/` add
+{{end}}- **Shared code.** `src/common/` is imported as `common` (no wheel). Code of this project goes into `src/{{.package_name}}/`. Notebooks in `src/` add
   their folder to `sys.path`; Python-file tasks run from `src/`.
 - **Checks before handing over.**
 {{- if eq .package_manager "uv"}} `uv run ruff check .`, `uv run pytest`,{{else}} `ruff check .`, `pytest`,{{end}}

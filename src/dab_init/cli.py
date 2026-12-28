@@ -298,41 +298,12 @@ def _print_missing_variables(bundle: dict | None, names: list[str], bundle_name:
                 print(f"      {name}: {PER_TARGET[name][index].format(bundle=bundle_name)}")
 
 
-def _package_guess(name: str) -> str:
-    """A package name from a project name: ConsumerReviews or consumer-reviews gives consumer_reviews."""
-    snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
-    return re.sub(r"[^a-z0-9_]+", "_", snake).strip("_")
-
-
-def _package(project: Path) -> str:
-    """The package common/ goes into: found, chosen from several, or named by the user."""
-    names = proj.package_names(project)
-    if len(names) == 1:
-        return names[0]
-    if names:
-        return ask("Python package for common/", names[0], names)
-    src = project / "src"
-    folders = {d.name.lower(): d.name for d in src.iterdir() if d.is_dir()} if src.is_dir() else {}
-
-    def check(answer: str) -> str | None:
-        if not NAME.match(answer):
-            return ("Use lowercase letters, digits and underscores, starting with a letter "
-                    "(for example consumer_reviews).")
-        folder = folders.get(answer)
-        if folder is not None and folder != answer:
-            return (f"src/{folder} already exists, and Windows and macOS treat src/{answer} as that same folder, "
-                    f"so `import {answer}` would not find it. Pick a name that differs by more than capitals.")
-        return None
-
-    guess = _package_guess(proj.pyproject_name(project / "pyproject.toml") or project.name)
-    return ask_valid("Python package for common/ (created under src/)",
-                     guess if check(guess) is None else "my_package", check)
-
-
 WORKFLOW_ANSWERS = ("project_name", "dev_branch", "pr_checks", "ci_auth", "package_manager", "dev_host", "prod_host",
                     "dev_catalog", "prod_catalog", "working_directory", "workflow_suffix", "include_staging",
                     "staging_host", "staging_catalog", "setup_catalog")
 SETUP_JOB = "setup_catalog"
+SETUP_LISTS = "src/config/setup_catalog.json"
+SETTINGS = "src/config/settings.json"
 STAGING_QUESTION = "Deploy a staging workspace from the staging branch?"
 SIGN_IN_QUESTION = ("How do GitHub Actions sign in to Databricks? secret: an OAuth secret of each deploy service "
                     "principal, stored in GitHub; oidc: a federation policy, needs a Databricks account admin")
@@ -449,32 +420,143 @@ def cmd_add_common(project: Path, force: bool) -> int:
         print(f"No pyproject.toml in {project}: add common needs a Python project. Pass --project <folder>.",
               file=sys.stderr)
         return 2
-    package = _package(project)
+    home = _old_home(project)
+    if home and not force:
+        return _move_first(home)
     bundle = _read_bundle(project) if proj.bundle_file(project) else None
-    answers = _common_answers(package, bundle, _bundle_name(bundle, project))
-    values = Path("src") / package / "config" / "settings.json"
-    kept = (project / values).is_file()
+    answers = _common_answers(bundle, _bundle_name(bundle, project))
     with _Rendered("common", answers) as out:
+        try:
+            move = _Move(project, home, out) if home else None
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        kept = (project / SETTINGS).is_file() or (home is not None and (project / "src" / home / "config/settings.json").is_file())
         if kept:                                # your own values live here: not even --force replaces them
-            (out / values).unlink()
-        if not confirm_write(_planned([(out, project)], force), [("package", package)]):
+            (out / SETTINGS).unlink()
+        shown = [("moved to src/", f"common/ and config/ from src/{home}/")] if home else []
+        if home and not kept:
+            shown.append(("values you added to", f"src/{home}/common/settings.py: copy them to {SETTINGS} yourself"))
+        if not confirm_write(_planned([(out, project)], force) + (move.planned() if move else []), shown):
             return 0
+        if move:
+            move.run()
         report = _place([(out, project)], force)
     _print_report(report)
+    if move:
+        print(f"\nMoved common/ and config/ from src/{home}/ to src/. Code now imports them with: from common import Settings\n"
+              "Look at the changes with git diff, then commit them together.")
     if kept:
-        print(f"\nKept your {values.as_posix()}. In databricks.yml the values are:")
-    _print_settings(package, answers, bundle)
+        print(f"\nKept your {SETTINGS}. In databricks.yml the values are:")
+    _print_settings(answers, bundle)
     return 0
 
 
-def _common_answers(package: str, bundle: dict | None, bundle_name: str) -> dict[str, str]:
-    """What config/settings.json needs: each environment's catalog and secret scope."""
+def _old_home(project: Path) -> str | None:
+    """The package that holds common/ in a project of dab-init 0.7 or older, or None when it is in src/ or missing."""
+    if (project / "src/common/settings.py").is_file():
+        return None
+    return next((path.parents[1].name for path in sorted(project.glob("src/*/common/settings.py"))), None)
+
+
+def _move_first(home: str) -> int:
+    print(f"This project has common/ and config/ in src/{home}/, and dab-init now keeps them directly in src/. Move them first "
+          "(it shows you every file and asks): dab-init add common --force", file=sys.stderr)
+    return 1
+
+
+class _Move:
+    """Moves common/ and config/ from src/<home>/ to src/, and changes the imports and paths that name them.
+
+    Everything is worked out first, so that planned() can show it before run() touches a file. The files of common/ that
+    ``out`` holds a new version of are deleted, and the caller writes the new ones; your own files move along.
+
+    Raises:
+        ValueError: A file exists in both places.
+    """
+
+    SUFFIXES = (".py", ".ipynb", ".yml", ".yaml", ".json", ".toml", ".md", ".sql", ".sh")
+    SKIPPED = ("node_modules", "__pycache__", "build", "dist", "venv")            # and every folder that starts with a dot
+
+    def __init__(self, project: Path, home: str, out: Path):
+        self.project, self.old = project, project / "src" / home
+        self.moves, self.dropped, self.edits = {}, [], {}
+        for folder in ("common", "config"):
+            for path in sorted((self.old / folder).rglob("*")):
+                if not path.is_file() or "__pycache__" in path.parts:
+                    continue
+                new = Path("src") / path.relative_to(self.old)
+                if folder == "common" and (out / new).is_file():
+                    self.dropped.append(path)
+                elif (project / new).exists():
+                    raise ValueError(f"{new.as_posix()} and {path.relative_to(project).as_posix()} both exist. Keep the one with "
+                                     "your values, delete the other and run this again. Nothing was written.")
+                else:
+                    self.moves[path] = project / new
+        marker = project / "tests/common/__init__.py"                # with it, pytest takes tests/common for `common`
+        if marker.is_file():
+            self.dropped.append(marker)
+        for path in self._texts():
+            if path in self.dropped or (out / path.relative_to(project)).is_file():
+                continue
+            try:
+                text = path.read_bytes().decode("utf-8")             # bytes: keeps the file's line endings
+            except UnicodeDecodeError:
+                continue
+            changed = self._changed(text, home, path)
+            if changed != text:
+                self.edits[path] = changed
+
+    def _texts(self) -> list[Path]:
+        found = []
+        for folder, names, files in os.walk(self.project):
+            names[:] = [name for name in names if not name.startswith(".") and name not in self.SKIPPED]
+            found += [Path(folder) / name for name in files if name.endswith(self.SUFFIXES)]
+        return sorted(found)
+
+    def _changed(self, text: str, home: str, path: Path) -> str:
+        name = re.escape(home)
+        text = re.sub(rf"(?<![\w.]){name}\.common\b", "common", text)
+        text = re.sub(rf"(?<![\w.])from {name} import common\b", "import common", text)
+        text = re.sub(rf"(?<!\w)src/{name}/(common|config)\b", r"src/\1", text)
+        if path.parent == self.old:
+            text = re.sub(r"(?m)^(\s*from )\.common\b", r"\1common", text)
+        if path.name == "pyproject.toml":
+            text = text.replace(f'packages = ["src/{home}"]', f'packages = ["src/{home}", "src/common", "src/config"]')
+        return text
+
+    def planned(self) -> list[str]:
+        """The lines for the confirm step: what moves, what changes and what goes."""
+        def old(path):
+            return path.relative_to(self.project).as_posix()
+
+        return ([f"{_show(new)} (moved from {old(path)})" for path, new in self.moves.items()]
+                + [f"{_show(path)} (its imports and paths)" for path in self.edits if path not in self.moves]
+                + [f"{_show(path)} (deleted)" for path in self.dropped])
+
+    def run(self) -> None:
+        for path, text in self.edits.items():
+            path.write_bytes(text.encode("utf-8"))
+        for path, new in self.moves.items():
+            new.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(path, new)
+        for path in self.dropped:
+            path.unlink()
+        for folder in (self.old / "common", self.old / "config"):
+            for cache in list(folder.rglob("__pycache__")):
+                shutil.rmtree(cache, ignore_errors=True)
+            for left in sorted((d for d in [folder, *folder.rglob("*")] if d.is_dir()), reverse=True):
+                left.rmdir()
+
+
+def _common_answers(bundle: dict | None, bundle_name: str) -> dict[str, str]:
+    """What src/config/settings.json needs: each environment's catalog and secret scope."""
     targets = dict(_settings_targets(bundle, bundle_name))
     declared = {k: t for k, t in (((bundle or {}).get("targets")) or {}).items() if isinstance(t, dict)}
     dev = next(iter(targets))
     prod = "prod" if "prod" in targets else next((k for k, t in declared.items() if t.get("mode") == "production"),
                                                  None)
-    answers = {"package_name": package}
+    answers = {"project_name": bundle_name}
     for env, name in (("dev", dev), ("prod", prod)):
         values = (targets.get(name) if name else None) or {
             "catalog": f"<{env}-catalog>", "secret_scope": f"<{env}-secret-scope>"}
@@ -486,9 +568,9 @@ def _common_answers(package: str, bundle: dict | None, bundle_name: str) -> dict
     return answers
 
 
-def _print_settings(package: str, answers: dict[str, str], bundle: dict | None) -> None:
+def _print_settings(answers: dict[str, str], bundle: dict | None) -> None:
     where = "filled in from databricks.yml" if bundle is not None else "to fill in (no databricks.yml found)"
-    print(f"\nSettings(spark) reads src/{package}/config/settings.json, {where}:")
+    print(f"\nSettings(spark) reads {SETTINGS}, {where}:")
     envs = ("dev", "staging", "prod") if answers.get("include_staging") == "yes" else ("dev", "prod")
     for env in envs:
         print(f"  {env}: catalog {answers[env + '_catalog']}, secret scope {answers[env + '_scope']}")
@@ -569,108 +651,155 @@ def cmd_add_catalog(project: Path, force: bool) -> int:
         return 2
     bundle = _read_bundle(project)
     targets = (bundle or {}).get("targets") or {}
+    if home := _old_home(project):
+        return _move_first(home)
     script = project / "src" / f"{SETUP_JOB}.py"
-    lists = _own_lists(script) if force else None      # --force renews the class and keeps the lists at the top
-    schemas, developers, readers, shown = "raw,silver,gold", "data-engineers", "none", []
-    if lists is None:
+    where = SETUP_LISTS
+    try:
+        kept = _json_block(project, where) if (project / where).is_file() else None
+        moved = _old_lists(script) if kept is None else None         # dab-init 0.6 and older kept the lists in the script
+    except ValueError as exc:
+        print(f"Cannot read your lists, so nothing was written: {exc}", file=sys.stderr)
+        return 1
+    if moved is not None and not force:
+        print(f"src/{SETUP_JOB}.py is from an older dab-init and holds its own lists. To move them to {where} and renew the "
+              "script: dab-init add catalog --force", file=sys.stderr)
+        return 1
+    own = moved if kept is None else kept
+    schemas, developers, readers, volumes = "raw,silver,gold", "data-engineers", "none", "none"
+    if own is None:
         schemas = ask_valid("Schemas to create (comma-separated)", schemas, check_schemas)
         schemas = ",".join(name.strip() for name in schemas.split(","))
         developers = ask_valid("Your team's group: full use of dev, read-only in prod", developers, check_principal)
         readers = ask_valid("Read-only group for the last schema in prod (none: no such group)", readers, check_principal)
         shown = [("schemas", schemas), ("team's group", developers), ("read-only group", readers)]
     else:
-        schemas = ",".join(_script_value(lists, "SCHEMAS") or ["raw"])
-        shown = [("lists", f"kept from your src/{SETUP_JOB}.py")]
-    volumes, names = "none", schemas.split(",")
-    if lists is None or _script_value(lists, "VOLUMES") is None:
+        shown = [("lists", f"kept: your {where}" if moved is None else f"moved from src/{SETUP_JOB}.py to {where}")]
+    if own is None or (moved is not None and "volumes" not in moved):
+        names = schemas.split(",") if own is None else moved["schemas"]
         volumes = ask_valid(f"Volumes to create, as schema.volume (comma-separated, for example {names[0]}.landing,"
                             f"{names[0]}.checkpoint; none: no volumes)", volumes, lambda value: check_volumes(value, names))
         shown.append(("volumes", volumes))
-    answers = {"schemas": schemas, "developers_group": developers, "readers_group": readers,
-               "include_staging": "yes" if "staging" in targets else "no", "setup_catalog": "yes",
-               "volumes": volumes}
+        if moved is not None:
+            moved = {"schemas": names, "volumes": _volumes_by_schema(volumes, names), "grants": moved["grants"]}
+            own = moved
+    answers = {"schemas": schemas, "developers_group": developers, "readers_group": readers, "volumes": volumes,
+               "include_staging": "yes" if "staging" in targets else "no", "setup_catalog": "yes"}
     with _Rendered("catalog", answers) as out:
-        if lists is not None:
-            made = out / "src" / f"{SETUP_JOB}.py"
-            made.write_text(_with_lists(made.read_text(encoding="utf-8"), lists), encoding="utf-8", newline="\n")
+        made = out / where
+        if kept is not None:                     # your lists live here: not even --force replaces them
+            made.unlink()
+        elif moved is not None:
+            made.write_text(_config_text(moved), encoding="utf-8", newline="\n")
+        config = own or json.loads(made.read_text(encoding="utf-8"))
         pairs = [(out, project)]
         if not confirm_write(_planned(pairs, force), shown):
             return 0
         report = _place(pairs, force)
     _print_report(report)
     _print_missing_variables(bundle, ["catalog"], _bundle_name(bundle, project))
-    if lists is not None:
-        print(f"\nKept your lists (SCHEMAS, VOLUMES, grants) in src/{SETUP_JOB}.py and renewed the class below them.")
-    _catalog_notes(project, bundle, schemas.split(","), targets)
+    if kept is not None:
+        print(f"\nKept your {where}.")
+    elif moved is not None:
+        print(f"\nMoved your lists (schemas, volumes, grants) from src/{SETUP_JOB}.py to {where}. JSON has no comments, so "
+              "comments you added to the lists are only in git now.")
+        docs = [name for name in ("AGENTS.md", "README.md", "docs/CICD_SETUP.md") if (project / name).is_file()
+                and re.search(r"\bSCHEMAS\b|_GRANTS\b", (project / name).read_text(encoding="utf-8", errors="replace"))]
+        if docs:
+            print(f"{', '.join(docs)} still say{'s' if len(docs) == 1 else ''} that the lists are in the script (SCHEMAS, _DEV_GRANTS): "
+                  f"change that to {where}.")
+    _catalog_notes(project, bundle, config, where, targets)
     return 0
 
 
-# The two headings in setup_catalog.py: the lists to edit are between them, the class comes after.
-_LISTS_START, _LISTS_END = "# What to create, in every environment's catalog", "# The setup\n"
+def _json_block(project: Path, where: str) -> dict:
+    """What a JSON file of the project holds; ValueError, with the file's name, when it is not a {...} block."""
+    try:
+        content = json.loads((project / where).read_text(encoding="utf-8-sig"))
+    except ValueError as exc:
+        raise ValueError(f"Mistake in {where}: {exc}") from exc
+    if not isinstance(content, dict):
+        raise ValueError(f"Mistake in {where}: it must be one block in braces.")
+    return content
 
 
-def _own_lists(script: Path) -> str | None:
-    """The part of an existing setup_catalog.py that holds SCHEMAS, VOLUMES and the grants; None when it has no such part."""
+def _config_text(config: dict) -> str:
+    """setup_catalog.json as the template writes it: each list on one line."""
+    text = json.dumps(config, indent=2, ensure_ascii=False)
+    return re.sub(r"\[\n\s+([^\[\]{}]*?)\n\s+\]", lambda m: "[" + re.sub(r",\n\s+", ", ", m[1]) + "]", text) + "\n"
+
+
+def _volumes_by_schema(volumes: str, schemas: list[str]) -> dict[str, list[str]]:
+    """{schema: [volumes]} of an answer such as raw.landing,gold.exports, with the schemas spelled as in the list."""
+    found: dict[str, list[str]] = {}
+    for pair in [] if volumes == "none" else volumes.split(","):
+        schema, volume = pair.strip().split(".")
+        names = found.setdefault(next(name for name in schemas if name.lower() == schema.lower()), [])
+        if volume not in names:
+            names.append(volume)
+    return found
+
+
+def _old_lists(script: Path) -> dict | None:
+    """The lists that dab-init 0.6 and older kept at the top of setup_catalog.py; None when the script has none.
+
+    Raises ValueError when a list is there but is not plain data. Defaults in its place would revoke what it grants.
+    """
     if not script.is_file():
         return None
-    text = script.read_text(encoding="utf-8")
-    start, end = text.find(_LISTS_START), text.find(_LISTS_END)
-    return text[start:end] if 0 <= start < end and _script_value(text[start:end], "SCHEMAS") else None
-
-
-def _with_lists(new: str, lists: str) -> str:
-    """The new script with the lists of the old one, plus VOLUMES when the old one had none."""
-    start, end = new.index(_LISTS_START), new.index(_LISTS_END)
-    if _script_value(lists, "VOLUMES") is None:
-        fresh, rule = new[start:end], "# " + "-" * 75 + "\n# Who can do what"
-        block = fresh[fresh.index("# Volumes for files"):fresh.index(rule)]
-        at = lists.find(rule)
-        lists = lists[:at] + block + lists[at:] if at >= 0 else lists.rstrip("\n") + "\n\n" + block
-    return new[:start] + lists + new[end:]
-
-
-def _script_value(text: str, name: str):
-    """The value a script gives to a name at its top level (SCHEMAS, VOLUMES), or None."""
     try:
-        body = ast.parse(text).body
-    except SyntaxError:
-        return None
+        body = ast.parse(script.read_text(encoding="utf-8")).body
+    except SyntaxError as exc:
+        raise ValueError(f"src/{script.name} is not valid Python ({exc.msg}, line {exc.lineno}).") from exc
+    values = {}
     for node in body:
         target = node.target if isinstance(node, ast.AnnAssign) else node.targets[0] if isinstance(node, ast.Assign) else None
-        if isinstance(target, ast.Name) and target.id == name:
+        if isinstance(target, ast.Name) and node.value is not None:
+            values[target.id] = node.value
+
+    class Fill(ast.NodeTransformer):              # GRANTS refers to _DEV_GRANTS and the others by name
+        def visit_Name(self, node):
+            return values.get(node.id, node)
+
+    lists = {}
+    for name in ("SCHEMAS", "VOLUMES", "GRANTS"):
+        if name in values:
             try:
-                return ast.literal_eval(node.value)
-            except (ValueError, TypeError):
-                return None
-    return None
+                lists[name.lower()] = ast.literal_eval(Fill().visit(values[name]))
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"{name} in src/{script.name} is not a plain list or dict. Write it out, then run this "
+                                 "again.") from exc
+    if not lists:
+        return None
+    if not lists.get("schemas") or not lists.get("grants"):
+        raise ValueError(f"src/{script.name} has no {'GRANTS' if lists.get('schemas') else 'SCHEMAS'}.")
+    return lists
 
 
-def _catalog_notes(project: Path, bundle: dict | None, schemas: list[str], targets: dict) -> None:
+def _catalog_notes(project: Path, bundle: dict | None, config: dict, where: str, targets: dict) -> None:
     """What is left to do after add catalog: overlaps with the bundle, workflows, access, and how to run it."""
     resources = (bundle or {}).get("resources") or {}
     clashes = [f"catalogs.{key}" for key in resources.get("catalogs") or {}]
     clashes += [f"schemas.{key}" for key, schema in (resources.get("schemas") or {}).items()
-                if isinstance(schema, dict) and schema.get("name") in schemas]
+                if isinstance(schema, dict) and schema.get("name") in (config.get("schemas") or [])]
     if clashes:
-        print(f"\nThe bundle also creates {', '.join(clashes)}. Remove it from resources/ (or from SCHEMAS): a deploy "
+        print(f"\nThe bundle also creates {', '.join(clashes)}. Remove it from resources/ (or from {where}): a deploy "
               "fails on a catalog or schema that already exists.")
-    script = (project / "src" / f"{SETUP_JOB}.py").read_text(encoding="utf-8")
-    volumes = {v for names in (_script_value(script, "VOLUMES") or {}).values() for v in names}
+    volumes = {v for names in (config.get("volumes") or {}).values() for v in names}
     twice = [key for key, v in (resources.get("volumes") or {}).items() if key in volumes or (v or {}).get("name") in volumes]
     for key in twice:
-        print(f"\nThe bundle declares volumes.{key} as well. Keep it in one place. To move it to VOLUMES, do not just delete "
-              "its YAML: the next deploy then deletes the volume and its files. While the YAML is still there, run this as "
-                  "whoever deploys each target, and delete the YAML after it:")
+        print(f"\nThe bundle declares volumes.{key} as well. Keep it in one place. To move it to {where}, do not just "
+              "delete its YAML: the next deploy then deletes the volume and its files. While the YAML is still there, run this "
+              "as whoever deploys each target, and delete the YAML after it:")
         print("\n".join(f"  databricks bundle deployment unbind {key} -t {name}" for name in targets))
-    others = [name for name in targets if name not in ("dev", "staging", "prod")]
+    others = [name for name in targets if name not in (config.get("grants") or {})]
     if others:
-        print(f"\nGRANTS in src/setup_catalog.py has no entry for the target {', '.join(others)}: add one, or the job "
-              "fails there.")
+        print(f"\ngrants in {where} has no entry for the target {', '.join(others)}: add one, or the job fails there.")
     folder = (proj.git_root(project) or project) / ".github" / "workflows"
     flows = [f for f in folder.glob("deploy-*.yml") if "databricks bundle deploy" in f.read_text(encoding="utf-8")]
     if any(SETUP_JOB not in f.read_text(encoding="utf-8") for f in flows):
         print("\nThe deploy workflows don't run it yet: dab-init add workflows --force adds it before each deploy.")
-    print("\nWho can do what is in _DEV_GRANTS and _PROD_GRANTS, at the top of src/setup_catalog.py. The groups must "
+    print(f"\nWhat to create and who can do what is in {where}. The groups must "
           "exist at account level.\nWhoever runs the job first owns the catalog, so let GitHub Actions do it. Its service "
           "principal needs, once:\n  GRANT CREATE CATALOG ON METASTORE TO `<deploy-sp-application-id>`;\n"
           "Try it: databricks bundle deploy -t dev --select jobs.setup_catalog, then databricks bundle run -t dev "
@@ -678,16 +807,6 @@ def _catalog_notes(project: Path, bundle: dict | None, schemas: list[str], targe
 
 
 # -- add volume ------------------------------------------------------------------------------------------------
-
-def _first_schema(project: Path, bundle: dict | None) -> str:
-    """Where a new volume goes: the first schema the setup job creates, else the bundle's own schema, else raw."""
-    script = project / "src" / f"{SETUP_JOB}.py"
-    if script.is_file():
-        found = re.search(r"^SCHEMAS\b[^=\n]*=\s*[\[(]\s*[\"']([A-Za-z_]\w*)[\"']", script.read_text(encoding="utf-8"), re.M)
-        if found:
-            return found.group(1)
-    return _genie_schema_ref(bundle) or "raw"
-
 
 def cmd_add_volume(name: str, project: Path, force: bool) -> int:
     project = Path(project).resolve()
@@ -705,14 +824,22 @@ def cmd_add_volume(name: str, project: Path, force: bool) -> int:
         print(f"A volume named {name} already exists in this bundle (resources/). Pick another name.", file=sys.stderr)
         return 1
     if (project / "src" / f"{SETUP_JOB}.py").is_file():
-        schemas = _script_value((project / "src" / f"{SETUP_JOB}.py").read_text(encoding="utf-8"), "SCHEMAS") or []
         print(f"This project creates its volumes with the {SETUP_JOB} job, which skips one that exists; a deploy would fail on "
-              f"it. Nothing was written. Add it to VOLUMES in src/{SETUP_JOB}.py, under the schema you want "
-              f"({', '.join(schemas) or 'see SCHEMAS'}):\n\nVOLUMES: Dict[str, List[str]] = {{\n"
-              f'    "<schema>": ["{name}"],\n}}\n\nNo VOLUMES in that file? It is older: dab-init add catalog --force adds it and '
-              "keeps your lists.")
+              "it. Nothing was written.")
+        where = SETUP_LISTS
+        try:
+            schemas = _json_block(project, where).get("schemas") or []
+        except OSError:
+            print(f"This project is from an older dab-init. First run dab-init add catalog --force: it moves your lists to {where}. "
+                  "Then add the volume there.")
+            return 0
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        print(f'Add it to "volumes" in {where}, under the schema you want ({", ".join(schemas)}):\n\n'
+              f'  "volumes": {{\n    "<schema>": ["{name}"]\n  }}')
         return 0
-    default = _first_schema(project, bundle)
+    default = _genie_schema_ref(bundle) or "raw"
     schema = ask_valid("Schema of the volume (it must exist before the deploy)", default,
                        lambda value: None if value == default else check_name(value))
     dev = _dev_target(bundle)
@@ -767,24 +894,25 @@ def cmd_add_job(name: str, project: Path, force: bool) -> int:
     if (project / "resources" / f"{name}.job.yml").exists() or name in jobs:
         print(f"A job named {name} already exists in this bundle (resources/). Pick another name.", file=sys.stderr)
         return 1
-    package = _package(project)
-    needs_common = not (project / "src" / package / "common" / "settings.py").is_file()
+    if home := _old_home(project):
+        return _move_first(home)
+    needs_common = not (project / "src/common/settings.py").is_file()
     task_type = ask("Task type", "notebook", ["notebook", "python"])
     serverless = ask("Serverless compute?", _serverless_default(bundle), ["yes", "no"])
     schedule = ask("Schedule", "none", ["none", "daily"])
     hour = "6"
     if schedule == "daily":
         hour = ask("Hour of the daily run, UTC (0-23)", "6", [str(h) for h in range(24)])
-    answers = {"job_name": name, "package_name": package, "task_type": task_type, "serverless": serverless,
+    answers = {"job_name": name, "task_type": task_type, "serverless": serverless,
                "schedule": schedule, "schedule_hour": hour, "node_type_id": proj.node_type_for(_host(bundle, "dev") or ""),
                "include_job": "yes"}
     shown = [("task type", task_type), ("serverless", serverless),
-             ("schedule", f"daily at {hour}:00 UTC" if schedule == "daily" else "none"), ("package", package)]
-    common = _common_answers(package, bundle, _bundle_name(bundle, project))
+             ("schedule", f"daily at {hour}:00 UTC" if schedule == "daily" else "none")]
+    common = _common_answers(bundle, _bundle_name(bundle, project))
     with contextlib.ExitStack() as stack:
         pairs = []
         if needs_common:
-            print(f"\nAdding common/ too: the job reads its settings with {package}.common.")
+            print("\nAdding src/common/ and src/config/ too: the job reads its settings with them.")
             pairs.append((stack.enter_context(_Rendered("common", common)), project))
         pairs.append((stack.enter_context(_Rendered("job", answers)), project))
         if not confirm_write(_planned(pairs, force), shown):
@@ -792,10 +920,7 @@ def cmd_add_job(name: str, project: Path, force: bool) -> int:
         report = _place(pairs, force)
     _print_report(report)
     if needs_common:
-        _print_settings(package, common, bundle)
-    elif not (project / "src" / package / "config" / "settings.json").is_file():
-        print(f"\nThis project's src/{package}/common/settings.py is older and ignores the job's env. To move its values to "
-              "config/settings.json: dab-init add common --force")
+        _print_settings(common, bundle)
     print(f"\nTry it: databricks bundle deploy -t dev, then databricks bundle run -t dev {name}")
     return 0
 
@@ -1154,7 +1279,7 @@ def cmd_new(output_dir: Path, profile: str | None, config_file: Path | None, git
     added = _other_schemas(answers.get("volumes", "none"), answers.get("schemas", "").split(","))
     if added:
         print(f"The setup job also creates the schema {', '.join(added)}, which only your volumes name. Not what you meant? "
-              f"Change SCHEMAS and VOLUMES in src/{SETUP_JOB}.py.")
+              f"Change schemas and volumes in {SETUP_LISTS}.")
     failures: list[str] = []
     if root is not None:
         answers.update(working_directory=Path(os.path.relpath(dest, root.resolve())).as_posix(),
@@ -1217,8 +1342,8 @@ def build_parser() -> argparse.ArgumentParser:
     add = sub.add_parser("add", help="add workflows, common code or a job to an existing project")
     assets = add.add_subparsers(dest="asset")
     for name, text in (("workflows", "GitHub Actions branch flow and docs/CICD_SETUP.md"),
-                       ("common", "src/<package>/common/ and its tests"),
-                       ("catalog", "the job that creates the catalog, schemas and grants: src/setup_catalog.py"),
+                       ("common", "src/common/, src/config/settings.json and their tests"),
+                       ("catalog", "the job that creates the catalog, schemas, volumes and grants: src/setup_catalog.py"),
                        ("volume", "a Unity Catalog volume for files: resources/NAME.volume.yml"),
                        ("job", "a job: resources/NAME.job.yml and src/NAME.py"),
                        ("ai-gateway", "Unity AI Gateway provider and model services: resources/ai_gateway.yml"),

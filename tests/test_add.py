@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 from helpers import load_yaml
@@ -224,7 +226,7 @@ def test_add_common_force_moves_an_older_project_to_targets(render, answers, cap
     bundle.write_text(bundle.read_text(encoding="utf-8").replace(
         "variables:\n", "variables:\n  schema:\n    default: orders_feed\n", 1), encoding="utf-8")
     assert run("common", "--project", made, "--force") == 0
-    assert _settings(made, "orders_feed")["dev"]["CATALOG_NAME"] == "dev"
+    assert _settings(made)["dev"]["CATALOG_NAME"] == "dev"
 
 
 def test_add_workflows_deploys_dev(dp_project, answers, capsys):
@@ -285,15 +287,15 @@ def test_add_workflows_outside_git_writes_in_the_project_and_says_so(dp_project,
     assert "repository root" in capsys.readouterr().out
 
 
-def _settings(project, package="legacy_app"):
-    return json.loads((project / "src" / package / "config/settings.json").read_text(encoding="utf-8"))
+def _settings(project):
+    return json.loads((project / "src/config/settings.json").read_text(encoding="utf-8"))
 
 
-def test_add_common_finds_the_package(dp_project, answers, capsys):
+def test_add_common_goes_directly_into_src(dp_project, answers, capsys):
     before = _sha(dp_project / "databricks.yml")
     assert run("common", "--project", dp_project) == 0
     out = capsys.readouterr().out
-    assert (dp_project / "src/legacy_app/common/settings.py").is_file()
+    assert (dp_project / "src/common/settings.py").is_file()
     assert (dp_project / "tests/common/test_settings.py").is_file()
     assert "variables:" not in out                                     # nothing for databricks.yml
     configs = _settings(dp_project)
@@ -302,57 +304,7 @@ def test_add_common_finds_the_package(dp_project, answers, capsys):
     assert configs["prod"]["SCOPE"] == "legacy_app-prod"
     assert "config/settings.json" in out and "legacy_app-dev" in out
     assert _sha(dp_project / "databricks.yml") == before
-
-
-def test_add_common_asks_when_there_are_several_packages(dp_project, answers):
-    _make(dp_project, {"src/other_pkg/__init__.py": ""})
-    (dp_project / "pyproject.toml").write_text('[project]\nname = "something_else"\nversion = "1"\n',
-                                               encoding="utf-8")
-    answers["package"] = "other_pkg"
-    assert run("common", "--project", dp_project) == 0
-    question = next(q for q in answers.asked if "package" in q[0].lower())
-    assert question[2] == ["legacy_app", "other_pkg"]
-    assert (dp_project / "src/other_pkg/common/settings.py").is_file()
-
-
-def _reviews_project(root):
-    """A notebooks project whose src folder has capitals and no __init__.py, like ConsumerReviews."""
-    files = {k: v for k, v in DP_FILES.items() if not k.startswith("src/")}
-    files["pyproject.toml"] = DP_FILES["pyproject.toml"].replace('name = "legacy_app"', 'name = "ConsumerReviews"')
-    files["src/ConsumerReviews/01_ingest.py"] = "# Databricks notebook source\n"
-    return _make(root, files)
-
-
-def _folders(path):
-    return sorted(p.name for p in path.iterdir() if p.is_dir())   # names as stored on disk, capitals included
-
-
-def test_add_common_never_picks_a_folder_that_differs_only_by_capitals(cli_env, spaced_tmp, answers):
-    project = _reviews_project(spaced_tmp / "reviews")
-    assert run("common", "--project", project) == 0
-    question = next(q for q in answers.asked if "package" in q[0].lower())
-    assert question[1] == "consumer_reviews"
-    assert _folders(project / "src") == ["ConsumerReviews", "consumer_reviews"]
-    assert _folders(project / "src" / "consumer_reviews") == ["common", "config"]
-    assert _folders(project / "src" / "ConsumerReviews") == []
-
-
-def test_add_common_refuses_a_package_name_that_differs_only_by_capitals(cli_env, spaced_tmp, answers, capsys):
-    project = _reviews_project(spaced_tmp / "reviews")
-    answers["package"] = ["consumerreviews", "reviews_common"]
-    assert run("common", "--project", project) == 0
-    out = capsys.readouterr().out
-    assert "src/ConsumerReviews already exists" in out
-    assert len([q for q in answers.asked if "package" in q[0].lower()]) == 2
-    assert _folders(project / "src") == ["ConsumerReviews", "reviews_common"]
-
-
-def test_add_job_imports_the_package_it_wrote(cli_env, spaced_tmp, answers):
-    project = _reviews_project(spaced_tmp / "reviews")
-    answers["task type"] = "python"
-    assert run("job", "reviews_daily", "--project", project) == 0
-    assert "from consumer_reviews.common import" in (project / "src/reviews_daily.py").read_text(encoding="utf-8")
-    assert _folders(project / "src" / "consumer_reviews") == ["common", "config"]
+    assert [q[0] for q in answers.asked] == ["Write these files?"]     # nothing to ask: every project has the same place
 
 
 def test_add_job_writes_the_job_and_adds_common_first(dp_project, answers, capsys):
@@ -360,8 +312,9 @@ def test_add_job_writes_the_job_and_adds_common_first(dp_project, answers, capsy
     out = capsys.readouterr().out
     assert (dp_project / "resources/orders_daily.job.yml").is_file()
     assert (dp_project / "src/orders_daily.py").is_file()
-    assert (dp_project / "src/legacy_app/common/settings.py").is_file()
+    assert (dp_project / "src/common/settings.py").is_file()
     assert "common/" in out and "config/settings.json" in out and "variables:" not in out
+    assert "from common import DBRXLogger, Settings" in (dp_project / "src/orders_daily.py").read_text(encoding="utf-8")
     job = (dp_project / "resources/orders_daily.job.yml").read_text(encoding="utf-8")
     assert "default: ${bundle.target}" in job and "environment_key: default" not in job      # notebook on serverless
 
@@ -381,7 +334,7 @@ def test_add_common_no_writes_nothing(dp_project, answers, capsys):
     answers["write these files"] = "no"
     assert run("common", "--project", dp_project) == 0
     out = capsys.readouterr().out
-    assert "src/legacy_app/common/settings.py" in out and "Nothing was written." in out
+    assert "src/common/settings.py" in out and "Nothing was written." in out
     assert _files(dp_project) == before
 
 
@@ -394,7 +347,7 @@ def test_add_job_no_writes_nothing_not_even_common(dp_project, answers, capsys):
     assert prompts[-1].startswith("Write these files") and prompts.count(prompts[-1]) == 1    # one confirm
     assert any("Task type" in p for p in prompts[:-1])                                       # questions first
     listed = out.split("About to write:", 1)[1]
-    assert "resources/orders_daily.job.yml" in listed and "src/legacy_app/common/settings.py" in listed
+    assert "resources/orders_daily.job.yml" in listed and "src/common/settings.py" in listed
     assert "Nothing was written." in out
     assert _files(dp_project) == before
 
@@ -497,7 +450,7 @@ def test_add_needs_no_databricks_sign_in(dp_project, answers, monkeypatch, space
         monkeypatch.delenv(var)
     assert run("job", "orders_daily", "--project", dp_project) == 0, capsys.readouterr().err
     assert (dp_project / "resources/orders_daily.job.yml").is_file()
-    assert (dp_project / "src/legacy_app/common/settings.py").is_file()
+    assert (dp_project / "src/common/settings.py").is_file()
 
 
 # -- add ai-gateway ----------------------------------------------------------------------------------------------
@@ -780,17 +733,24 @@ def test_checklist_with_staging():
 
 # -- add catalog -----------------------------------------------------------------------------------------------
 
+def _setup(project, folder="src/config"):
+    return json.loads((project / folder / "setup_catalog.json").read_text(encoding="utf-8"))
+
+
 def test_add_catalog_writes_the_job_the_script_and_its_tests(dp_project, answers, capsys):
     answers["Schemas"] = "raw, gold"
     answers["Your team's group"] = "SALES_DEVELOPER"
     answers["Read-only group"] = "SALES_READER"
     assert run("catalog", "--project", dp_project) == 0
     out = capsys.readouterr().out
-    text = (dp_project / "src/setup_catalog.py").read_text(encoding="utf-8")
-    assert '"SALES_DEVELOPER": ["ALL PRIVILEGES"]' in text and "SALES_READER" in text and "_STAGING_GRANTS" not in text
+    config = _setup(dp_project)
+    assert config["schemas"] == ["raw", "gold"] and list(config["grants"]) == ["dev", "prod"]
+    assert config["grants"]["dev"]["catalog"] == {"SALES_DEVELOPER": ["ALL PRIVILEGES"]}
+    assert "SALES_READER" in config["grants"]["prod"]["catalog"]
+    assert (dp_project / "src/setup_catalog.py").is_file()
     assert (dp_project / "resources/setup_catalog.job.yml").is_file()
     assert (dp_project / "tests/common/test_setup_catalog.py").is_file()
-    assert not (dp_project / "src/legacy_app/common").exists()                  # the script needs nothing else
+    assert not (dp_project / "src/common").exists()                  # the script needs nothing else
     assert "databricks bundle run -t dev setup_catalog" in out and "CREATE CATALOG ON METASTORE" in out
 
 
@@ -802,7 +762,7 @@ def test_add_catalog_follows_the_targets_and_the_workflows(dp_project, answers, 
     assert "setup_catalog" not in (dp_project / ".github/workflows/deploy-prod.yml").read_text(encoding="utf-8")
     capsys.readouterr()
     assert run("catalog", "--project", dp_project) == 0
-    assert "_STAGING_GRANTS" in (dp_project / "src/setup_catalog.py").read_text(encoding="utf-8")
+    assert list(_setup(dp_project)["grants"]) == ["dev", "staging", "prod"]
     assert "dab-init add workflows --force" in capsys.readouterr().out          # the workflows don't run it yet
     assert run("workflows", "--project", dp_project, "--force") == 0            # now the bundle has the job
     for env in ("dev", "staging", "prod"):
@@ -855,8 +815,7 @@ def test_add_catalog_creates_volumes_in_the_schemas_you_name(dp_project, answers
     answers["Schemas"] = "bronze,gold"
     answers["Volumes to create"] = "bronze.inbox,gold.exports,gold.reports"
     assert run("catalog", "--project", dp_project) == 0
-    script = (dp_project / "src/setup_catalog.py").read_text(encoding="utf-8")
-    assert '"bronze": ["inbox"],\n    "gold": ["exports", "reports"],\n}' in script
+    assert _setup(dp_project)["volumes"] == {"bronze": ["inbox"], "gold": ["exports", "reports"]}
     assert not list((dp_project / "resources").glob("*.volume.yml"))
     assert len([q for q in answers.asked if "olume" in q[0]]) == 1             # one question, not one per detail
 
@@ -881,7 +840,7 @@ def test_add_volume_points_to_the_setup_job_when_there_is_one(dp_project, answer
     capsys.readouterr()
     assert run("volume", "exports", "--project", dp_project) == 0
     out = capsys.readouterr().out
-    assert "VOLUMES in src/setup_catalog.py" in out and '"<schema>": ["exports"]' in out and "bronze, gold" in out
+    assert "src/config/setup_catalog.json" in out and '"<schema>": ["exports"]' in out and "bronze, gold" in out
     assert _files(dp_project) == before                                        # nothing written, no YAML to fail later
 
 
@@ -892,29 +851,121 @@ def test_add_volume_gives_each_deployer_their_own_in_development_mode(dp_project
     assert "${resources.volumes.exports.volume_path}" in capsys.readouterr().out
 
 
-def test_add_catalog_force_keeps_your_lists_and_adds_volumes(dp_project, answers, capsys):
-    answers["Schemas"] = "bronze,gold"
-    assert run("catalog", "--project", dp_project) == 0
-    script = dp_project / "src/setup_catalog.py"
+# The top of setup_catalog.py as dab-init 0.2 to 0.6 wrote it, with lists the user changed.
+OLD_SCRIPT = '''"""Create one environment's catalog and schemas."""
+
+from typing import Dict, List
+
+SCHEMAS: List[str] = ["bronze", "gold"]
+{volumes}
+_DEV_GRANTS: Dict[str, dict] = {{
+    "catalog": {{
+        "MY_GROUP": ["ALL PRIVILEGES"],      # a comment
+    }},
+    "schemas": {{}},
+}}
+
+_PROD_GRANTS: Dict[str, dict] = {{
+    "catalog": {{"MY_GROUP": ["USE CATALOG"]}},
+    "schemas": {{"gold": {{"MY_GROUP": ["USE SCHEMA", "SELECT"]}}}},
+}}
+
+GRANTS: Dict[str, Dict[str, dict]] = {{
+    "dev": _DEV_GRANTS,
+    "prod": {prod},
+}}
+
+
+class CatalogSetup:
+    def old_method(self):
+        pass
+'''
+MOVED = {"dev": {"catalog": {"MY_GROUP": ["ALL PRIVILEGES"]}, "schemas": {}},
+         "prod": {"catalog": {"MY_GROUP": ["USE CATALOG"]}, "schemas": {"gold": {"MY_GROUP": ["USE SCHEMA", "SELECT"]}}}}
+
+
+def _old_script(project, volumes="", prod="_PROD_GRANTS"):
+    script = project / "src/setup_catalog.py"
+    script.parent.mkdir(exist_ok=True)
+    script.write_text(OLD_SCRIPT.format(volumes=volumes, prod=prod), encoding="utf-8")
+    return script
+
+
+def test_add_catalog_force_moves_your_lists_into_the_json(dp_project, answers, capsys):
+    script = _old_script(dp_project, 'VOLUMES: Dict[str, List[str]] = {\n    "bronze": ["inbox"],\n}')
+    assert run("catalog", "--project", dp_project, "--force") == 0
+    assert _setup(dp_project) == {"schemas": ["bronze", "gold"], "volumes": {"bronze": ["inbox"]}, "grants": MOVED}
     text = script.read_text(encoding="utf-8")
-    # The script of dab-init 0.4 and older, with lists the user changed: no VOLUMES, an older class.
-    a, b = text.index("# Volumes for files"), text.index("# ----", text.index("\nVOLUMES"))
-    text = (text[:a] + text[b:]).replace('["ALL PRIVILEGES"]', '["ALL PRIVILEGES"],\n        "MY_GROUP": ["USE CATALOG"]', 1)
-    text = text.replace("    def create_volumes(self)", "    def old_method(self)")
-    assert "VOLUMES:" not in text
-    script.write_text(text, encoding="utf-8")
-    answers.asked.clear()
+    assert "old_method" not in text and "MY_GROUP" not in text and "def create_volumes(self)" in text
+    assert not [q for q in answers.asked if "Write these" not in q[0]]      # the script already said it all
+    out = capsys.readouterr().out
+    assert "Moved your lists" in out and "src/config/setup_catalog.json" in out
+
+
+def test_add_catalog_names_the_docs_that_still_describe_the_old_lists(dp_project, answers, capsys):
+    # Coding agents follow AGENTS.md, and would look for SCHEMAS in the script.
+    _old_script(dp_project)
+    (dp_project / "AGENTS.md").write_text("Add a schema to `SCHEMAS`.\n", encoding="utf-8")
+    (dp_project / "README.md").write_text("Nothing about it.\n", encoding="utf-8")
+    assert run("catalog", "--project", dp_project, "--force") == 0
+    out = capsys.readouterr().out
+    assert "AGENTS.md still" in out and "README.md" not in out
+
+
+def test_add_catalog_force_asks_for_volumes_when_the_old_script_had_none(dp_project, answers):
+    _old_script(dp_project)
     answers["Volumes to create"] = "gold.landing"
     assert run("catalog", "--project", dp_project, "--force") == 0
-    new = script.read_text(encoding="utf-8")
-    assert '"MY_GROUP": ["USE CATALOG"]' in new and 'SCHEMAS: List[str] = ["bronze", "gold"]' in new
-    assert '"gold": ["landing"],' in new and "def create_volumes(self)" in new and "old_method" not in new
-    assert not any("group" in q[0].lower() for q in answers.asked)            # it doesn't ask what the script already says
-    compile(new, "setup_catalog.py", "exec")
+    assert _setup(dp_project) == {"schemas": ["bronze", "gold"], "volumes": {"gold": ["landing"]}, "grants": MOVED}
+    assert len([q for q in answers.asked if "Write these" not in q[0]]) == 1
+    assert list(_setup(dp_project)) == ["schemas", "volumes", "grants"]       # in the order of a new project
+
+
+def test_add_catalog_never_replaces_your_json(dp_project, answers, capsys):
+    assert run("catalog", "--project", dp_project) == 0
+    path = dp_project / "src/config/setup_catalog.json"
+    mine = path.read_text(encoding="utf-8").replace("data-engineers", "MY_GROUP").replace("\n", "\n\n", 1)
+    path.write_text(mine, encoding="utf-8")
+    script = dp_project / "src/setup_catalog.py"
+    script.write_text("# older class\n", encoding="utf-8")
+    answers.asked.clear()
+    assert run("catalog", "--project", dp_project, "--force") == 0
+    assert path.read_text(encoding="utf-8") == mine and "class CatalogSetup" in script.read_text(encoding="utf-8")
+    assert not [q for q in answers.asked if "Write these" not in q[0]]
+    assert "Kept your src/config/setup_catalog.json" in capsys.readouterr().out
+
+
+def test_add_catalog_leaves_an_older_script_alone_without_force(dp_project, answers, capsys):
+    # The new JSON next to the old script and job would be a second set of lists that nothing reads.
+    _old_script(dp_project)
+    before = _files(dp_project)
+    assert run("catalog", "--project", dp_project) == 1
+    assert "--force" in capsys.readouterr().err and _files(dp_project) == before
+
+
+def test_add_catalog_stops_when_it_cannot_read_your_lists(dp_project, answers, capsys):
+    # Writing defaults instead would revoke what the lists grant.
+    script = _old_script(dp_project, prod="make_grants()")
+    before, text = _files(dp_project), script.read_text(encoding="utf-8")
+    assert run("catalog", "--project", dp_project, "--force") == 1
+    assert "GRANTS" in capsys.readouterr().err
+    assert _files(dp_project) == before and script.read_text(encoding="utf-8") == text
+
+
+def test_add_catalog_stops_at_a_broken_json(dp_project, answers, capsys):
+    assert run("catalog", "--project", dp_project) == 0
+    path = dp_project / "src/config/setup_catalog.json"
+    path.write_text('{"schemas": [}', encoding="utf-8")
     capsys.readouterr()
-    assert run("catalog", "--project", dp_project, "--force") == 0            # and again: nothing changes
-    assert script.read_text(encoding="utf-8") == new
-    assert "Kept your lists" in capsys.readouterr().out
+    assert run("catalog", "--project", dp_project, "--force") == 1
+    assert "setup_catalog.json" in capsys.readouterr().err
+
+
+def test_add_volume_with_an_older_setup_script_says_what_to_do(dp_project, answers, capsys):
+    _old_script(dp_project)
+    before = _files(dp_project)
+    assert run("volume", "exports", "--project", dp_project) == 0
+    assert "dab-init add catalog --force" in capsys.readouterr().out and _files(dp_project) == before
 
 
 def test_add_catalog_says_how_to_move_a_volume_out_of_the_bundle(dp_project, answers, capsys):
@@ -962,14 +1013,6 @@ def test_add_common_names_the_jobs_that_do_not_pass_env(dp_project, answers, cap
     assert "old_load" in out and "new_load" not in out and "default: ${bundle.target}" in note
 
 
-def test_add_job_on_older_settings_says_how_to_move_on(dp_project, answers, capsys):
-    assert run("common", "--project", dp_project) == 0
-    (dp_project / "src/legacy_app/config/settings.json").unlink()              # settings.py of dab-init 0.3 and older
-    capsys.readouterr()
-    assert run("job", "orders_daily", "--project", dp_project) == 0
-    assert "dab-init add common --force" in capsys.readouterr().out
-
-
 def test_add_common_names_targets_without_values(dp_project, answers, capsys):
     yml = dp_project / "databricks.yml"
     yml.write_text(yml.read_text(encoding="utf-8").replace("  prod:\n", "  qa:\n    mode: production\n  prod:\n"), encoding="utf-8")
@@ -979,13 +1022,127 @@ def test_add_common_names_targets_without_values(dp_project, answers, capsys):
 
 def test_add_common_force_keeps_your_values(dp_project, answers, capsys):
     assert run("common", "--project", dp_project) == 0
-    values = dp_project / "src/legacy_app/config/settings.json"
+    values = dp_project / "src/config/settings.json"
     configs = _settings(dp_project)
     configs["dev"]["RAW_SCHEMA"] = "raw"
     values.write_text(json.dumps(configs), encoding="utf-8")
-    code = dp_project / "src/legacy_app/common/settings.py"
+    code = dp_project / "src/common/settings.py"
     code.write_text("# old\n", encoding="utf-8")
     capsys.readouterr()
     assert run("common", "--project", dp_project, "--force") == 0
     assert _settings(dp_project)["dev"]["RAW_SCHEMA"] == "raw" and "class Settings" in code.read_text(encoding="utf-8")
-    assert "Kept your src/legacy_app/config/settings.json" in capsys.readouterr().out
+    assert "Kept your src/config/settings.json" in capsys.readouterr().out
+
+
+# -- projects of dab-init 0.7 and older: common/ and config/ inside src/<package>/ -------------------------------
+
+OLD_LAYOUT = {
+    "src/legacy_app/common/__init__.py": "from .settings import Settings\n",
+    "src/legacy_app/common/settings.py": "# old settings\n",
+    "src/legacy_app/common/logger.py": "# old logger\n",
+    "src/legacy_app/common/runtime.py": "# old runtime\n",
+    "src/legacy_app/common/dates.py": "from legacy_app.common.logger import DBRXLogger\n",
+    "src/legacy_app/config/settings.json": json.dumps({env: {
+        "client_id_key": "client-id", "client_secret_key": "client-secret", "CATALOG_NAME": env, "ENV": env, "SCOPE": env,
+        "RAW_SCHEMA": "raw"} for env in ("dev", "prod")}),
+    "src/legacy_app/config/setup_catalog.json": '{"schemas": ["raw"], "grants": {"dev": {}, "prod": {}}}',
+    "src/legacy_app/main.py": "from .common import Settings\nfrom .commons import other\n",
+    "src/ingest.py": "# Databricks notebook source\nfrom legacy_app.common import DBRXLogger, Settings\n"
+                     "import legacy_app.common.runtime as rt\nfrom legacy_app.main import run\n",
+    "tests/common/__init__.py": "",
+    "tests/common/test_settings.py": "from legacy_app.common import Settings\n",
+    "tests/test_dates.py": "from legacy_app.common.dates import DBRXLogger\n\n\ndef test_it():\n    assert DBRXLogger\n",
+    "resources/setup.job.yml": "# --config ${workspace.file_path}/src/legacy_app/config/setup_catalog.json\n",
+    "AGENTS.md": "`Settings(spark)` (`legacy_app.common`) reads `src/legacy_app/config/settings.json`.\n",
+}
+
+
+@pytest.fixture
+def old_layout(dp_project):
+    text = DP_FILES["pyproject.toml"] + '\n[tool.hatch.build.targets.wheel]\npackages = ["src/legacy_app"]\n'
+    return _make(dp_project, {**OLD_LAYOUT, "pyproject.toml": text})
+
+
+def _contents(root):
+    return {name: (root / name).read_bytes() for name in _files(root)}
+
+
+def test_add_common_force_moves_common_and_config_to_src(old_layout, answers, capsys):
+    assert run("common", "--project", old_layout, "--force") == 0
+    out = capsys.readouterr().out
+    assert sorted(p.name for p in (old_layout / "src/legacy_app").iterdir()) == ["__init__.py", "main.py"]
+    assert _settings(old_layout)["dev"]["RAW_SCHEMA"] == "raw"                 # your values
+    assert _setup(old_layout)["schemas"] == ["raw"]
+    assert "class Settings" in (old_layout / "src/common/settings.py").read_text(encoding="utf-8")
+
+    def text(name):
+        return (old_layout / name).read_text(encoding="utf-8")
+
+    assert text("src/common/dates.py") == "from common.logger import DBRXLogger\n"                 # your own helper
+    assert text("src/ingest.py").splitlines()[1:] == ["from common import DBRXLogger, Settings",
+                                                      "import common.runtime as rt", "from legacy_app.main import run"]
+    assert text("src/legacy_app/main.py") == "from common import Settings\nfrom .commons import other\n"
+    assert "}/src/config/setup_catalog.json" in text("resources/setup.job.yml")
+    assert text("AGENTS.md") == "`Settings(spark)` (`common`) reads `src/config/settings.json`.\n"
+    assert 'packages = ["src/legacy_app", "src/common", "src/config"]' in text("pyproject.toml")
+    listed = out[out.index("About to write:"):out.index("With:")]
+    for name in ("src/common/dates.py", "src/config/settings.json", "src/ingest.py", "AGENTS.md", "pyproject.toml",
+                 "src/legacy_app/common/settings.py"):
+        assert name in listed, name                                             # all of it, before the question
+    assert "from common import" in out
+
+
+def test_the_moved_project_works(old_layout, answers):
+    # The old tests/common/__init__.py would make pytest take tests/common for the package `common`.
+    assert run("common", "--project", old_layout, "--force") == 0
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], cwd=old_layout,
+                          env={**os.environ, "PYTHONPATH": str(old_layout / "src")}, capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_moving_changes_nothing_when_you_answer_no(old_layout, answers, capsys):
+    before = _contents(old_layout)
+    answers["write these files"] = "no"
+    assert run("common", "--project", old_layout, "--force") == 0
+    assert _contents(old_layout) == before
+
+
+@pytest.mark.parametrize("command", [("common",), ("job", "orders_daily"), ("catalog",), ("catalog", "--force")], ids=" ".join)
+def test_an_old_layout_is_moved_before_anything_is_added(old_layout, answers, capsys, command):
+    # A second common/ or config/ in src/ next to the old one: two sets of values, and code that reads either.
+    before = _contents(old_layout)
+    assert run(*command, "--project", old_layout) == 1
+    assert "dab-init add common --force" in capsys.readouterr().err and _contents(old_layout) == before
+    assert answers.asked == []
+
+
+def test_moving_says_when_the_old_settings_py_held_the_values(old_layout, answers, capsys):
+    # dab-init 0.3 and older had no settings.json, so replacing settings.py would lose values you added.
+    assert run("common", "--project", old_layout, "--force") == 0
+    assert "copy them" not in capsys.readouterr().out
+    shutil.rmtree(old_layout / "src/common")
+    shutil.rmtree(old_layout / "src/config")
+    _make(old_layout, {"src/legacy_app/common/settings.py": "CONFIGS = {}\n"})
+    answers["write these files"] = "no"
+    assert run("common", "--project", old_layout, "--force") == 0
+    out = capsys.readouterr().out
+    assert "src/legacy_app/common/settings.py" in out and "copy them to src/config/settings.json" in out
+
+
+def test_moving_stops_when_a_file_is_in_both_places(old_layout, answers, capsys):
+    _make(old_layout, {"src/config/settings.json": "{}"})
+    before = _contents(old_layout)
+    assert run("common", "--project", old_layout, "--force") == 1
+    err = capsys.readouterr().err
+    assert "src/config/settings.json" in err and "src/legacy_app/config/settings.json" in err
+    assert _contents(old_layout) == before
+
+
+def test_moving_leaves_other_text_and_line_endings_alone(old_layout, answers):
+    note = "# src/legacy_app/common/x and my_legacy_app.common, legacy_app.commonly\r\nx = 1\r\n".encode()
+    (old_layout / "src/other.py").write_bytes(note)
+    (old_layout / ".venv/lib").mkdir(parents=True)
+    (old_layout / ".venv/lib/site.py").write_text("import legacy_app.common\n", encoding="utf-8")
+    assert run("common", "--project", old_layout, "--force") == 0
+    assert (old_layout / "src/other.py").read_bytes() == note.replace(b"src/legacy_app/common", b"src/common")
+    assert "legacy_app.common" in (old_layout / ".venv/lib/site.py").read_text(encoding="utf-8")

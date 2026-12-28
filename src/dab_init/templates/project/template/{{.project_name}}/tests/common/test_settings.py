@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-import {{.package_name}}.common.settings as settings_module
-from {{.package_name}}.common import Settings
+import common.settings as settings_module
+from common import Settings
 
 KEYS = {"client_id_key", "client_secret_key", "CATALOG_NAME", "ENV", "SCOPE"}
 CONFIGS = {env: {"client_id_key": "client-id", "client_secret_key": "client-secret", "CATALOG_NAME": f"{env}_cat",
