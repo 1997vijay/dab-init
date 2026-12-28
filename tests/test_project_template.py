@@ -191,6 +191,21 @@ def test_project_follows_the_github_sign_in(render, auth):
     assert ("OIDC" in agents) == (auth == "oidc") and ("federation" in readme) == (auth == "oidc")
 
 
+@pytest.mark.parametrize("answers", [{}, {"setup_catalog": "no", "include_volume": "yes"},
+                                     {"include_volume": "yes", "include_staging": "yes", "include_pipeline": "yes"}],
+                         ids=["default", "volume as a resource", "everything"])
+def test_the_readme_is_how_to_start_not_how_it_works_inside(render, answers):
+    # Grants, settings and volumes are explained in AGENTS.md and in the files themselves.
+    p = render("project", {"project_name": "orders_feed", **HOSTS, "developers_group": "SALES_DEVELOPER", **answers}) / "orders_feed"
+    readme = (p / "README.md").read_text(encoding="utf-8")
+    assert re.findall(r"^## (.+)$", readme, re.M) == ["Getting started", "Layout", "Adding more"]
+    for detail in ("GRANTS", "SALES_DEVELOPER", "Settings(spark", "CATALOG_NAME", "/Volumes/", "PRIVILEGES"):
+        assert detail not in readme, detail
+    assert "\n\n\n" not in readme
+    agents = (p / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Settings(spark)" in agents and "config/settings.json" in agents and "`env`" in agents
+
+
 def test_project_template_holds_the_current_assets():
     r = subprocess.run([sys.executable, "scripts/sync_templates.py", "--check"], cwd=ROOT,
                        capture_output=True, text=True)

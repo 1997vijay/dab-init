@@ -62,8 +62,6 @@ def test_with_the_setup_job_the_volume_is_created_there(render):
     assert not list((p / "resources").glob("*.volume.yml"))
     script = (p / "src/setup_catalog.py").read_text(encoding="utf-8")
     assert '"bronze": ["inbox"],' in script[script.index("\nVOLUMES"):script.index("_DEV_GRANTS")]
-    readme = (p / "README.md").read_text(encoding="utf-8")
-    assert "/Volumes/{settings.CATALOG_NAME}/bronze/inbox" in readme and "resources.volumes" not in readme
     assert "VOLUMES" in (p / "AGENTS.md").read_text(encoding="utf-8")
     answers = json.loads((p / ".dab-init.json").read_text(encoding="utf-8"))["answers"]
     assert (answers["include_volume"], answers["volume_name"]) == ("yes", "inbox")
@@ -77,4 +75,4 @@ def test_without_the_setup_job_the_volume_is_a_bundle_resource(render, bundle_sc
         cfg = merge(cfg, load_yaml(f))
     assert not schema_errors(bundle_schema, cfg)
     assert list(cfg["targets"]) == ["dev", "prod"] and cfg["targets"]["dev"]["mode"] == "development"
-    assert "resources.volumes.landing.volume_path" in (p / "README.md").read_text(encoding="utf-8")
+    assert "resources.volumes.landing.volume_path" in (p / "AGENTS.md").read_text(encoding="utf-8")
