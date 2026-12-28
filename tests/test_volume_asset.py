@@ -56,29 +56,25 @@ def test_a_new_project_has_no_volume_unless_asked(render):
         assert ".volume.yml" not in (p / name).read_text(encoding="utf-8"), name
 
 
-def test_a_new_project_can_have_a_volume_in_its_first_schema(render, bundle_schema):
+def test_with_the_setup_job_the_volume_is_created_there(render):
+    # Not as a bundle resource: a deploy fails on a volume that already exists.
     p = _project(render, include_volume="yes", volume_name="inbox", schemas="bronze, silver")
-    volume = _volume(p, "inbox")["resources"]["volumes"]["inbox"]
-    assert volume["name"] == "inbox" and volume["schema_name"] == "bronze"
+    assert not list((p / "resources").glob("*.volume.yml"))
+    script = (p / "src/setup_catalog.py").read_text(encoding="utf-8")
+    assert '"bronze": ["inbox"],' in script[script.index("\nVOLUMES"):script.index("_DEV_GRANTS")]
+    readme = (p / "README.md").read_text(encoding="utf-8")
+    assert "/Volumes/{settings.CATALOG_NAME}/bronze/inbox" in readme and "resources.volumes" not in readme
+    assert "VOLUMES" in (p / "AGENTS.md").read_text(encoding="utf-8")
+    answers = json.loads((p / ".dab-init.json").read_text(encoding="utf-8"))["answers"]
+    assert (answers["include_volume"], answers["volume_name"]) == ("yes", "inbox")
+
+
+def test_without_the_setup_job_the_volume_is_a_bundle_resource(render, bundle_schema):
+    p = _project(render, include_volume="yes", setup_catalog="no")
+    assert _volume(p)["resources"]["volumes"]["landing"]["schema_name"] == OWN_SCHEMA
     cfg = load_yaml(p / "databricks.yml")
     for f in sorted((p / "resources").glob("*.yml")):
         cfg = merge(cfg, load_yaml(f))
     assert not schema_errors(bundle_schema, cfg)
     assert list(cfg["targets"]) == ["dev", "prod"] and cfg["targets"]["dev"]["mode"] == "development"
-    answers = json.loads((p / ".dab-init.json").read_text(encoding="utf-8"))["answers"]
-    assert (answers["include_volume"], answers["volume_name"]) == ("yes", "inbox")
-    assert "resources.volumes.inbox.volume_path" in (p / "README.md").read_text(encoding="utf-8")
-
-
-def test_without_the_setup_job_the_volume_goes_into_the_projects_schema(render):
-    p = _project(render, include_volume="yes", setup_catalog="no")
-    assert _volume(p)["resources"]["volumes"]["landing"]["schema_name"] == OWN_SCHEMA
-
-
-@pytest.mark.parametrize("include_pipeline", ["yes", "no"])
-def test_the_volume_deploys_after_its_schema(render, include_pipeline):
-    # The workflows run the setup job, which creates the schema, before they deploy the rest.
-    p = _project(render, include_volume="yes", include_pipeline=include_pipeline)
-    text = (p / ".github/workflows/deploy-prod.yml").read_text(encoding="utf-8")
-    assert text.index("bundle run -t prod setup_catalog") < text.index("--plan plan.json")
-    assert _volume(p)["resources"]["volumes"]["landing"]["schema_name"] == "raw"
+    assert "resources.volumes.landing.volume_path" in (p / "README.md").read_text(encoding="utf-8")

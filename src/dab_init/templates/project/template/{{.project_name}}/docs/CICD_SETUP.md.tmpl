@@ -55,7 +55,7 @@ the GitHub variables.
 ## 2. Permissions
 
 {{if eq .setup_catalog "yes" -}}
-The `setup_catalog` job creates each catalog and its schemas and applies the grants in `src/setup_catalog.py`. Every
+The `setup_catalog` job creates each catalog, its schemas and volumes and applies the grants in `src/setup_catalog.py`. Every
 deploy workflow runs it first, as its deploy SP, so that SP needs to create catalogs (run once in a SQL editor as a
 metastore admin; use the application IDs in backticks):
 
@@ -67,7 +67,7 @@ GRANT CREATE CATALOG ON METASTORE TO `<dev-deploy-sp-application-id>`;
 
 - **Owner:** the SP that creates a catalog owns it, which the grants need. Let the workflow create it. If a catalog
   exists already, its owner gives the SP access instead:
-  ``GRANT USE CATALOG, CREATE SCHEMA, MANAGE ON CATALOG {{.prod_catalog}} TO `<prod-deploy-sp-application-id>`;``
+  ``GRANT USE CATALOG, USE SCHEMA, CREATE SCHEMA, CREATE VOLUME, MANAGE ON CATALOG {{.prod_catalog}} TO `<prod-deploy-sp-application-id>`;``
 - **Groups:** the groups in `src/setup_catalog.py` must exist at account level. A missing one fails the job, after it
   has applied the other grants.
 - **Changing access:** edit `_DEV_GRANTS`{{if eq .include_staging "yes"}}, `_STAGING_GRANTS`{{end}} or `_PROD_GRANTS` and merge. A privilege you take off a list is revoked.

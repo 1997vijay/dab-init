@@ -1,10 +1,12 @@
-{{if ne .include_volume "yes"}}{{skip "{{.volume_name}}.volume.yml"}}{{end -}}
-{{- $own := (regexp "^[$]").MatchString .volume_schema -}}
+{{if or (ne .include_volume "yes") (eq .setup_catalog "yes")}}{{skip "{{.volume_name}}.volume.yml"}}{{end -}}
+{{- $own := (regexp "^[$].resources[.]schemas[.]").MatchString .volume_schema -}}
 # The {{.volume_name}} volume: files in Unity Catalog, such as files that arrive from other systems.
 # Its path, for a job parameter or a pipeline setting: ${resources.volumes.{{.volume_name}}.volume_path}
 # (/Volumes/<catalog>/<schema>/<volume>).
 #
-# The deploy creates it, so its schema has to exist first. A volume that already exists fails the deploy; take it over
+# The deploy creates it, so its schema has to exist first. Do not delete this file while the volume is deployed: the next
+# deploy then deletes the volume with its files. Unbind it first, with this file still here: databricks bundle deployment unbind {{.volume_name}} -t <target>
+# A volume that already exists fails the deploy; take it over
 # once instead: databricks bundle deployment bind {{.volume_name}} <catalog>.<schema>.{{.volume_name}} -t <target>
 resources:
   volumes:

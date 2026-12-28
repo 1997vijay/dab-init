@@ -65,13 +65,34 @@ def test_readers_and_staging_are_optional(render):
     assert list(grants) == ["dev", "staging", "prod"] and grants["staging"] == grants["prod"]
 
 
+def _volumes(folder):
+    code = "import json, setup_catalog as s; print(json.dumps(s.VOLUMES))"
+    done = subprocess.run([sys.executable, "-c", code], cwd=folder, capture_output=True, text=True,
+                          env={**os.environ, "PYTHONPATH": str(folder / "src")})
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_a_chosen_volume_goes_into_the_first_schema(render):
+    assert _volumes(render("catalog", {})) == {}
+    out = render("catalog", {"schemas": "bronze,gold", "include_volume": "yes", "volume_name": "inbox"})
+    assert _volumes(out) == {"bronze": ["inbox"]}
+
+
+def test_the_script_warns_about_volumes_the_bundle_manages(render):
+    # Taking a volume's YAML out of the bundle makes the next deploy delete it, prevent_destroy or not.
+    text = (render("catalog", {}) / SCRIPT).read_text(encoding="utf-8")
+    assert "bundle deployment unbind" in text and "deletes" in text
+
+
 def test_one_group_for_both_keeps_the_teams_access(render):
     # Listed twice, Python would keep only the second line: USE CATALOG.
     _, grants = _config(render("catalog", {"developers_group": "team", "readers_group": "team"}))
     assert grants["prod"] == {"catalog": {"team": READ}, "schemas": {}}
 
 
-@pytest.mark.parametrize("answers", [{}, {"include_staging": "yes", "readers_group": "readers", "schemas": "one"}],
+@pytest.mark.parametrize("answers", [{}, {"include_staging": "yes", "readers_group": "readers", "schemas": "one",
+                                           "include_volume": "yes"}],
                          ids=["defaults", "staging and readers"])
 def test_generated_tests_pass(render, answers):
     assert " passed" in _generated_tests(render("catalog", answers))
@@ -88,7 +109,7 @@ def test_the_script_is_a_documented_class_without_a_drop(render):
         name = getattr(node, "name", "module")
         assert ast.get_docstring(node) or name == "__init__", name       # a class's docstring covers its __init__
     assert "orders_feed" not in text and "from ." not in text      # it runs first, so it imports nothing of the project
-    assert "DROP " not in text and max(map(len, text.splitlines())) <= 120
+    assert "DROP " not in text.replace("UNDROP VOLUME", "") and max(map(len, text.splitlines())) <= 120
 
 
 # -- in a new project ------------------------------------------------------------------------------------------

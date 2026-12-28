@@ -856,8 +856,8 @@ def test_add_catalog_can_add_a_volume_too(dp_project, answers, capsys):
     answers["Add a volume"] = "yes"
     answers["Volume name"] = "inbox"
     assert run("catalog", "--project", dp_project) == 0
-    assert _volume(dp_project, "inbox")["resources"]["volumes"]["inbox"]["schema_name"] == "bronze"
-    assert (dp_project / "src/setup_catalog.py").is_file()
+    assert '"bronze": ["inbox"],' in (dp_project / "src/setup_catalog.py").read_text(encoding="utf-8")
+    assert not list((dp_project / "resources").glob("*.volume.yml"))
 
 
 def test_add_catalog_adds_no_volume_by_default(dp_project, answers):
@@ -865,16 +865,57 @@ def test_add_catalog_adds_no_volume_by_default(dp_project, answers):
     assert not list((dp_project / "resources").glob("*.volume.yml"))
 
 
-def test_add_volume_follows_the_setup_job_and_the_dev_target(dp_project, answers, capsys):
+def test_add_volume_points_to_the_setup_job_when_there_is_one(dp_project, answers, capsys):
     answers["Schemas"] = "bronze,gold"
     assert run("catalog", "--project", dp_project) == 0
+    before = _files(dp_project)
+    capsys.readouterr()
     assert run("volume", "exports", "--project", dp_project) == 0
-    question = next(q for q in answers.asked if q[0].startswith("Schema of the volume"))
-    assert question[1] == "bronze"                                             # SCHEMAS in src/setup_catalog.py
+    out = capsys.readouterr().out
+    assert "VOLUMES in src/setup_catalog.py" in out and '"bronze": ["exports"]' in out
+    assert _files(dp_project) == before                                        # nothing written, no YAML to fail later
+
+
+def test_add_volume_gives_each_deployer_their_own_in_development_mode(dp_project, answers, capsys):
+    assert run("volume", "exports", "--project", dp_project) == 0
     config = _volume(dp_project, "exports")
-    assert config["resources"]["volumes"]["exports"]["schema_name"] == "bronze"
     assert config["targets"]["dev"]["resources"]["volumes"]["exports"]["name"].startswith("dev_$")
     assert "${resources.volumes.exports.volume_path}" in capsys.readouterr().out
+
+
+def test_add_catalog_force_keeps_your_lists_and_adds_volumes(dp_project, answers, capsys):
+    answers["Schemas"] = "bronze,gold"
+    assert run("catalog", "--project", dp_project) == 0
+    script = dp_project / "src/setup_catalog.py"
+    text = script.read_text(encoding="utf-8")
+    # The script of dab-init 0.4 and older, with lists the user changed: no VOLUMES, an older class.
+    a, b = text.index("# Volumes for files"), text.index("# ----", text.index("\nVOLUMES"))
+    text = (text[:a] + text[b:]).replace('["ALL PRIVILEGES"]', '["ALL PRIVILEGES"],\n        "MY_GROUP": ["USE CATALOG"]', 1)
+    text = text.replace("    def create_volumes(self)", "    def old_method(self)")
+    assert "VOLUMES:" not in text
+    script.write_text(text, encoding="utf-8")
+    answers.asked.clear()
+    answers["Add a volume"] = "yes"
+    assert run("catalog", "--project", dp_project, "--force") == 0
+    new = script.read_text(encoding="utf-8")
+    assert '"MY_GROUP": ["USE CATALOG"]' in new and 'SCHEMAS: List[str] = ["bronze", "gold"]' in new
+    assert '"bronze": ["landing"],' in new and "def create_volumes(self)" in new and "old_method" not in new
+    assert not any("group" in q[0].lower() for q in answers.asked)            # it doesn't ask what the script already says
+    compile(new, "setup_catalog.py", "exec")
+    capsys.readouterr()
+    assert run("catalog", "--project", dp_project, "--force") == 0            # and again: nothing changes
+    assert script.read_text(encoding="utf-8") == new
+    assert "Kept your lists" in capsys.readouterr().out
+
+
+def test_add_catalog_says_how_to_move_a_volume_out_of_the_bundle(dp_project, answers, capsys):
+    assert run("volume", "landing", "--project", dp_project) == 0
+    answers["Add a volume"] = "yes"
+    capsys.readouterr()
+    assert run("catalog", "--project", dp_project) == 0
+    out = capsys.readouterr().out
+    assert "volumes.landing" in out and "databricks bundle deployment unbind landing -t dev" in out
+    assert "deletes the volume and its files" in out
 
 
 def test_add_volume_uses_the_bundles_own_schema(dab_project, answers):

@@ -46,6 +46,24 @@
       "description": "Include the setup job",
       "order": 5,
       "skip_prompt_if": {}
+    },
+    "include_volume": {
+      "type": "string",
+      "default": "no",
+      "enum": [
+        "yes",
+        "no"
+      ],
+      "description": "Add a volume for files, in the first schema?",
+      "order": 6,
+      "skip_prompt_if": {}
+    },
+    "volume_name": {
+      "type": "string",
+      "default": "landing",
+      "description": "Volume name",
+      "order": 7,
+      "skip_prompt_if": {}
     }
   }
 }

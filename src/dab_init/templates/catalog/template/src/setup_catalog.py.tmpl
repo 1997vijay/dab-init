@@ -5,16 +5,16 @@
 {{- /* One group for both: list it once, with the team's access. */ -}}
 {{- $readers := .readers_group -}}
 {{- if eq $readers .developers_group}}{{$readers = "none"}}{{end -}}
-"""Create one environment's catalog and schemas, and give each group exactly the access listed below.
+"""Create one environment's catalog, schemas and volumes, and give each group exactly the access listed below.
 
 The setup_catalog job (resources/setup_catalog.job.yml) runs this file. GitHub Actions deploys and runs that job
-before the rest of the bundle, so everything else finds its catalog and schemas ready. By hand:
+before the rest of the bundle, so everything else finds its catalog, schemas and volumes ready. By hand:
 
     databricks bundle deploy -t dev --select jobs.setup_catalog
     databricks bundle run -t dev setup_catalog
 
-To add a schema, add it to SCHEMAS. To change who can do what, edit the environment's grants. It is safe to run
-again and again: what exists is left as it is, and it never drops a catalog, a schema or a table.
+To add a schema or a volume, add it to SCHEMAS or VOLUMES. To change who can do what, edit the environment's grants. It
+is safe to run again and again: what exists is left as it is, whoever made it, and it never drops anything.
 
 It imports nothing from the project, because it runs before anything else does.
 """
@@ -33,11 +33,29 @@ from typing import Dict, List, Optional, Sequence
 
 SCHEMAS: List[str] = [{{range $i, $s := $schemas}}{{if $i}}, {{end}}"{{$s}}"{{end}}]
 
+# Volumes for files: {schema: [volumes]}, all managed. Their path is /Volumes/<catalog>/<schema>/<volume>.
+#
+# Keep a volume either here or in the bundle (resources/*.volume.yml), not in both. To move one from the bundle to here,
+# do not just delete its YAML: the next deploy then deletes the volume with its files, whatever prevent_destroy says.
+# While the YAML is still there, as the identity that deploys it and for each target, run
+#     databricks bundle deployment unbind <volume> -t <target>
+# and delete the YAML after that. A volume deleted by mistake: UNDROP VOLUME <catalog>.<schema>.<volume>, within 7 days.
+{{- if eq .include_volume "yes"}}
+VOLUMES: Dict[str, List[str]] = {
+    "{{index $schemas 0}}": ["{{.volume_name}}"],
+}
+{{- else}}
+# For example: {"{{index $schemas 0}}": ["landing", "checkpoint"]}
+VOLUMES: Dict[str, List[str]] = {}
+{{- end}}
+
 # ---------------------------------------------------------------------------
 # Who can do what, per environment
 # ---------------------------------------------------------------------------
 # "catalog": {group: [privileges]} on the whole catalog, so on every schema and table in it, now and later.
 # "schemas": {schema: {group: [privileges]}} on that schema only. The group also needs USE CATALOG on the catalog.
+# "volumes": {"schema.volume": {group: [privileges]}} on that volume only: READ VOLUME, WRITE VOLUME. The group
+#            also needs USE CATALOG on the catalog and USE SCHEMA on the schema.
 #
 # The lists are exact for the groups named here. Take a privilege off a list and the next run revokes it; an empty
 # list [] takes everything away. Groups that are not named here are left alone.
@@ -114,10 +132,10 @@ class CatalogSetupError(Exception):
 
 
 class CatalogSetup:
-    """Creates one environment's catalog and schemas and applies its grants.
+    """Creates one environment's catalog, schemas and volumes and applies its grants.
 
-    ``run()`` does the three steps in order. The catalog and the schemas have to succeed before anything else is
-    tried. The grants are independent, so one that fails (a group that does not exist, say) does not stop the
+    ``run()`` does the four steps in order. The catalog, the schemas and the volumes have to succeed before anything
+    else is tried. The grants are independent, so one that fails (a group that does not exist, say) does not stop the
     others: all of them are tried, then the run fails with the full list.
 
     Args:
@@ -126,6 +144,7 @@ class CatalogSetup:
         env: Whose grants to apply: a key of ``grants``.
         schemas: Schemas to create; SCHEMAS when left out.
         grants: Grants per environment; GRANTS when left out.
+        volumes: Volumes per schema; VOLUMES when left out.
 
     Raises:
         CatalogSetupError: The configuration has a mistake. It is checked here, before any SQL runs.
@@ -135,15 +154,17 @@ class CatalogSetup:
     """
 
     def __init__(self, spark, catalog: str, env: str, schemas: Optional[Sequence[str]] = None,
-                 grants: Optional[Dict[str, Dict[str, dict]]] = None):
+                 grants: Optional[Dict[str, Dict[str, dict]]] = None,
+                 volumes: Optional[Dict[str, List[str]]] = None):
         self.spark = spark
         self.catalog = catalog
         self.env = env
         self.schemas = list(SCHEMAS if schemas is None else schemas)
+        self.volumes = VOLUMES if volumes is None else volumes
         self.grants = self._checked_grants(GRANTS if grants is None else grants)
 
     def run(self) -> None:
-        """Create the catalog and the schemas, then apply the grants.
+        """Create the catalog, the schemas and the volumes, then apply the grants.
 
         Raises:
             CatalogSetupError: A step failed. The job run fails with it, and so does the GitHub workflow.
@@ -151,6 +172,7 @@ class CatalogSetup:
         logger.info(f"Setting up catalog '{self.catalog}' for '{self.env}'.")
         self.create_catalog()
         self.create_schemas()
+        self.create_volumes()
         self.apply_grants()
         logger.info(f"Catalog '{self.catalog}' is ready: schemas {', '.join(self.schemas)}.")
 
@@ -177,16 +199,32 @@ class CatalogSetup:
             self._sql(f"CREATE SCHEMA IF NOT EXISTS `{self.catalog}`.`{schema}`", f"create schema '{schema}'", needs)
             logger.info(f"Created schema '{schema}'.")
 
+    def create_volumes(self) -> None:
+        """Create the volumes that do not exist yet. One that somebody made by hand is left as it is."""
+        for schema, volumes in self.volumes.items():
+            needs = f"USE SCHEMA and CREATE VOLUME on schema '{self.catalog}.{schema}'"
+            rows = self._sql(f"SHOW VOLUMES IN `{self.catalog}`.`{schema}`", f"list the volumes of '{schema}'", needs)
+            existing = {row[1].lower() for row in rows}          # columns: schema, volume
+            for volume in volumes:
+                if volume.lower() in existing:
+                    logger.info(f"Volume '{schema}.{volume}' exists.")
+                    continue
+                self._sql(f"CREATE VOLUME IF NOT EXISTS `{self.catalog}`.`{schema}`.`{volume}`",
+                          f"create volume '{schema}.{volume}'", needs)
+                logger.info(f"Created volume '{schema}.{volume}'.")
+
     def apply_grants(self) -> None:
         """Bring every group named for this environment to exactly the access listed for it.
 
         Raises:
             CatalogSetupError: One or more grants failed; the others were applied.
         """
-        # (kind, name in SQL, {group: [privileges]}): the catalog first, then each schema.
+        # (kind, name in SQL, {group: [privileges]}): the catalog first, then each schema, then each volume.
         targets = [("CATALOG", f"`{self.catalog}`", self.grants["catalog"])]
         targets += [("SCHEMA", f"`{self.catalog}`.`{schema}`", groups)
                     for schema, groups in self.grants["schemas"].items()]
+        targets += [("VOLUME", f"`{self.catalog}`.`{volume.replace('.', '`.`')}`", groups)
+                    for volume, groups in self.grants["volumes"].items()]
         failures: List[str] = []
         for kind, name, groups in targets:
             for group, privileges in groups.items():
@@ -199,11 +237,11 @@ class CatalogSetup:
             raise CatalogSetupError(f"{len(failures)} grant(s) failed for '{self.env}':\n- " + "\n- ".join(failures))
 
     def _sync(self, kind: str, name: str, group: str, wanted: List[str]) -> None:
-        """Revoke what ``group`` has on one catalog or schema and should not, then grant what it misses."""
+        """Revoke what ``group`` has on one catalog, schema or volume and should not, then grant what it misses."""
         needs = f"ownership of catalog '{self.catalog}' or MANAGE on it"
         rows = self._sql(f"SHOW GRANTS `{group}` ON {kind} {name}", f"read what '{group}' can do on {name}", needs)
-        # Columns: principal, action, object type, object. A schema also lists what the group has on its catalog,
-        # which is not ours to change here.
+        # Columns: principal, action, object type, object. A schema or volume also lists what the group has on what it
+        # is in, which is not ours to change here.
         has = {row[1].upper().replace("_", " ") for row in rows if str(row[2]).upper() == kind}
 
         extra = has - set(wanted)
@@ -236,18 +274,32 @@ class CatalogSetup:
             raise CatalogSetupError(f"'{self.catalog}' is not a catalog name: use letters, digits, _ and -.")
         if not self.schemas or not all(_NAME.fullmatch(schema) for schema in self.schemas):
             raise CatalogSetupError(f"SCHEMAS needs one or more names of letters, digits, _ and -: {self.schemas}")
+        for schema, volumes in self.volumes.items():
+            if schema not in self.schemas:
+                raise CatalogSetupError(f"VOLUMES names schema '{schema}', which is not in SCHEMAS.")
+            if isinstance(volumes, str):
+                raise CatalogSetupError(f"VOLUMES, '{schema}': give a list, for example [\"landing\"].")
+            if not all(_NAME.fullmatch(volume) for volume in volumes):
+                raise CatalogSetupError(f"VOLUMES, '{schema}': use names of letters, digits, _ and -: {volumes}")
         if self.env not in grants:
             raise CatalogSetupError(f"GRANTS has no entry for '{self.env}'. It has: {', '.join(grants)}.")
 
         mine = grants[self.env]
-        unknown = set(mine) - {"catalog", "schemas"}
+        unknown = set(mine) - {"catalog", "schemas", "volumes"}
         if unknown:
-            raise CatalogSetupError(f"GRANTS['{self.env}'] has {sorted(unknown)}; only 'catalog' and 'schemas' count.")
-        checked = {"catalog": self._checked_groups(mine.get("catalog", {})), "schemas": {}}
+            raise CatalogSetupError(f"GRANTS['{self.env}'] has {sorted(unknown)}; only 'catalog', 'schemas' and "
+                                    "'volumes' count.")
+        checked = {"catalog": self._checked_groups(mine.get("catalog", {})), "schemas": {}, "volumes": {}}
         for schema, groups in mine.get("schemas", {}).items():
             if schema not in self.schemas:
                 raise CatalogSetupError(f"GRANTS['{self.env}'] names schema '{schema}', which is not in SCHEMAS.")
             checked["schemas"][schema] = self._checked_groups(groups)
+        known = [f"{schema}.{volume}" for schema, volumes in self.volumes.items() for volume in volumes]
+        for volume, groups in mine.get("volumes", {}).items():
+            if volume not in known:
+                raise CatalogSetupError(f"GRANTS['{self.env}'] names volume '{volume}', which is not in VOLUMES. Write "
+                                        f"schema.volume. It has: {', '.join(known) or 'none'}.")
+            checked["volumes"][volume] = self._checked_groups(groups)
         return checked
 
     def _checked_groups(self, groups: Dict[str, List[str]]) -> Dict[str, List[str]]:
@@ -301,7 +353,7 @@ class CatalogSetup:
 
 def main() -> None:
     """Read the catalog and the environment the job passes, and run the setup."""
-    parser = argparse.ArgumentParser(description="Create an environment's catalog and schemas and apply its grants.")
+    parser = argparse.ArgumentParser(description="Create an environment's catalog, schemas, volumes and grants.")
     parser.add_argument("--catalog", required=True, help="the target's catalog (${var.catalog})")
     parser.add_argument("--env", required=True, help="whose grants to apply: the bundle target")
     args = parser.parse_args()

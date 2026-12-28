@@ -19,11 +19,12 @@ This is a Databricks bundle project (`databricks.yml`). Keep its conventions:
   Keep the file in step with `databricks.yml`. No secret values in it, only the names of secrets. Do not hard-code
   catalogs, schemas, hosts or secret values elsewhere.
 {{if or (ne .setup_catalog "yes") (eq .include_pipeline "yes")}}  Refer to the schema as `${resources.schemas.{{.project_name}}.name}` in resources: development mode renames it.
-{{end}}{{if eq .setup_catalog "yes"}}- **Catalog, schemas and grants** come from the `setup_catalog` job (`src/setup_catalog.py`), not from bundle resources.
-  GitHub Actions runs it before every deploy. Add a schema to `SCHEMAS`; change access in the environment's grants
+{{end}}{{if eq .setup_catalog "yes"}}- **Catalog, schemas, volumes and grants** come from the `setup_catalog` job (`src/setup_catalog.py`), not from bundle
+  resources. GitHub Actions runs it before every deploy. Add a schema to `SCHEMAS` and a volume to `VOLUMES`, never as a
+  `resources/*.yml`: a deploy fails on one that already exists. Change access in the environment's grants
   (`_DEV_GRANTS`, `_PROD_GRANTS`{{if eq .include_staging "yes"}}, `_STAGING_GRANTS`{{end}}): what is taken off a list is revoked. Never add a `DROP` to it, and
   never grant `MANAGE` in prod. It is the one job that takes parameters (`--catalog`, `--env`).
-{{end}}{{if eq .include_volume "yes"}}- **Volume.** `resources/{{.volume_name}}.volume.yml` declares the `{{.volume_name}}` volume. Refer to its path as
+{{end}}{{if and (eq .include_volume "yes") (ne .setup_catalog "yes")}}- **Volume.** `resources/{{.volume_name}}.volume.yml` declares the `{{.volume_name}}` volume. Refer to its path as
   `${resources.volumes.{{.volume_name}}.volume_path}` in resources: in dev each deployer has their own.
 {{end}}- **Shared code.** `src/{{.package_name}}/common/` is imported from `src/` (no wheel). Notebooks in `src/` add
   their folder to `sys.path`; Python-file tasks run from `src/`.

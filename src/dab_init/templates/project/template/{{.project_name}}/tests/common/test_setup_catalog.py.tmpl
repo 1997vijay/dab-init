@@ -20,13 +20,14 @@ class FakeSpark:
     """Just enough of a SparkSession: records every statement and answers the SHOW ones.
 
     Args:
-        catalogs, schemas: Names that already exist.
+        catalogs, schemas, volumes: Names that already exist.
         held: What a group already has, as {(kind, group): [privileges]}.
         errors: {text in the statement: error message to raise}.
     """
 
-    def __init__(self, catalogs=(), schemas=(), held=None, errors=None):
+    def __init__(self, catalogs=(), schemas=(), held=None, errors=None, volumes=()):
         self.catalogs, self.schemas, self.held, self.errors = catalogs, schemas, held or {}, errors or {}
+        self.volumes = volumes
         self.ran = []
 
     def sql(self, statement):
@@ -39,10 +40,12 @@ class FakeSpark:
             rows = [(name,) for name in self.catalogs]
         elif statement.startswith("SHOW SCHEMAS"):
             rows = [(name,) for name in self.schemas]
+        elif statement.startswith("SHOW VOLUMES"):
+            rows = [("schema", name) for name in self.volumes]
         elif statement.startswith("SHOW GRANTS"):
             group, kind = re.match(r"SHOW GRANTS `(.+?)` ON (\w+)", statement).groups()
-            # A schema also lists what the group has on its catalog.
-            kinds = ("CATALOG", "SCHEMA") if kind == "SCHEMA" else ("CATALOG",)
+            # A schema also lists what the group has on its catalog, and a volume what it has on both.
+            kinds = ("CATALOG", "SCHEMA", "VOLUME")[:("CATALOG", "SCHEMA", "VOLUME").index(kind) + 1]
             rows = [(group, privilege, k, "name") for k in kinds for privilege in self.held.get((k, group), [])]
         return _Result(rows)
 
@@ -59,14 +62,14 @@ class _Result:
         return self._rows
 
 
-def _run(spark, env="dev", schemas=("raw", "gold"), grants=None):
-    CatalogSetup(spark, "sales", env, schemas=schemas, grants=grants or GRANTS).run()
+def _run(spark, env="dev", schemas=("raw", "gold"), grants=None, volumes=None):
+    CatalogSetup(spark, "sales", env, schemas=schemas, grants=grants or GRANTS, volumes=volumes or {}).run()
     return spark.changes()
 
 
 @pytest.mark.parametrize("env", sorted(setup_catalog.GRANTS))
 def test_this_projects_schemas_and_grants_are_valid(env):
-    CatalogSetup(FakeSpark(), "sales", env)              # checks SCHEMAS and GRANTS; raises when they are wrong
+    CatalogSetup(FakeSpark(), "sales", env)              # checks SCHEMAS, VOLUMES and GRANTS; raises when one is wrong
 
 
 def test_the_first_run_creates_the_catalog_the_schemas_and_the_grants():
@@ -99,6 +102,26 @@ def test_a_privilege_that_is_no_longer_listed_is_revoked_first():
         "REVOKE ALL PRIVILEGES ON CATALOG `sales` FROM `engineers`",
         "REVOKE MANAGE ON CATALOG `sales` FROM `engineers`",
         "GRANT USE CATALOG, USE SCHEMA, SELECT ON CATALOG `sales` TO `engineers`"]
+
+
+def test_volumes_are_created_after_their_schema_and_only_when_missing():
+    volumes = {"raw": ["landing", "checkpoint"]}
+    changes = _run(FakeSpark(), volumes=volumes)
+    assert changes[-3:-1] == ["CREATE VOLUME IF NOT EXISTS `sales`.`raw`.`landing`",
+                              "CREATE VOLUME IF NOT EXISTS `sales`.`raw`.`checkpoint`"]
+    assert changes.index("CREATE SCHEMA IF NOT EXISTS `sales`.`raw`") < changes.index(changes[-3])
+    # One that somebody made by hand is left as it is.
+    ready = FakeSpark(["sales"], ["raw", "gold"], {("CATALOG", "engineers"): ["ALL PRIVILEGES"]}, volumes=["Checkpoint"])
+    assert _run(ready, volumes=volumes) == ["CREATE VOLUME IF NOT EXISTS `sales`.`raw`.`landing`"]
+
+
+def test_a_volume_can_have_its_own_grants():
+    held = {("CATALOG", "loaders"): ["USE CATALOG"], ("VOLUME", "loaders"): ["READ VOLUME"]}
+    grants = {"dev": {"catalog": {"loaders": ["USE CATALOG"]},
+                      "volumes": {"raw.landing": {"loaders": ["READ VOLUME", "WRITE_VOLUME"]}}}}
+    spark = FakeSpark(["sales"], ["raw", "gold"], held, volumes=["landing"])
+    assert _run(spark, grants=grants, volumes={"raw": ["landing"]}) == [
+        "GRANT WRITE VOLUME ON VOLUME `sales`.`raw`.`landing` TO `loaders`"]
 
 
 def test_an_empty_list_takes_every_privilege_away():
@@ -135,13 +158,17 @@ def test_when_the_catalog_cannot_be_created_nothing_else_is_tried():
     ({"schemas": []}, "SCHEMAS"),
     ({"grants": {"dev": {"catalog": {}, "schemas": {"golden": {"readers": READ}}}}}, "golden"),
     ({"grants": {"dev": {"catalogs": {}}}}, "catalogs"),
+    ({"volumes": {"rawdata": ["landing"]}}, "rawdata"),
+    ({"volumes": {"raw": "landing"}}, "list"),
+    ({"volumes": {"raw": ["land`ing"]}}, "VOLUMES"),
+    ({"volumes": {"raw": ["landing"]}, "grants": {"dev": {"volumes": {"landing": {}}}}}, "raw.landing"),
     ({"grants": {"dev": {"catalog": {"readers": "SELECT"}}}}, "list"),
 ])
 def test_mistakes_in_the_configuration_are_found_before_any_sql_runs(change, message):
     spark = FakeSpark()
     with pytest.raises(CatalogSetupError, match=message):
         CatalogSetup(**{"spark": spark, "catalog": "sales", "env": "dev", "schemas": ["raw", "gold"],
-                        "grants": GRANTS, **change})
+                        "grants": GRANTS, "volumes": {}, **change})
     assert spark.ran == []
 
 

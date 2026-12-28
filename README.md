@@ -192,11 +192,14 @@ after three tries the command stops without writing anything.
 - **`add catalog`**:
   - asks for the schemas, your team's group and an optional read-only group;
   - writes `src/setup_catalog.py`, its job and its tests, with grants for each target the bundle has;
-  - can add a volume in the first schema at the same time;
+  - can add a volume in the first schema at the same time, in `VOLUMES`;
+  - `--force` renews the class and keeps your lists: `SCHEMAS`, `VOLUMES` and the grants;
   - run `dab-init add workflows --force` afterwards, so GitHub Actions runs the job before each deploy.
 - **`add volume NAME`**:
   - asks for the schema: by default the first one the setup job creates, or the bundle's own;
-  - writes `resources/NAME.volume.yml`, a managed volume that the bundle refuses to delete outside dev;
+  - in a project with the setup job, writes nothing and shows the line to add to `VOLUMES`: the job skips a volume that
+    already exists, and a deploy fails on it;
+  - otherwise writes `resources/NAME.volume.yml`, a managed volume that the bundle refuses to delete outside dev;
   - where the bundle has a target in development mode, gives each deployer their own volume there.
 - **`add job NAME`**:
   - asks for a notebook or a Python file, serverless or a job cluster, and an optional daily schedule;
@@ -264,6 +267,7 @@ my_project/
 
 ```python
 SCHEMAS = ["raw", "silver", "gold"]
+VOLUMES = {"raw": ["landing", "checkpoint"]}
 
 _DEV_GRANTS = {
     "catalog": {"SALES_DEVELOPER": ["ALL PRIVILEGES"]},
@@ -277,6 +281,13 @@ _PROD_GRANTS = {
     "schemas": {"gold": {"SALES_READER": ["USE SCHEMA", "SELECT"]}},
 }
 ```
+
+- **Volumes** are created when they are missing, so one that somebody made by hand is no problem. `"volumes":
+  {"raw.landing": {group: [...]}}` in the grants gives a group access to one volume.
+- **Moving a volume out of the bundle:** don't just delete its YAML. The next deploy then deletes the volume and its files,
+  `prevent_destroy` or not. While the YAML is still there, run `databricks bundle deployment unbind <volume> -t <target>` as
+  whoever deploys that target, then delete the YAML. A volume deleted by mistake comes back with `UNDROP VOLUME`, within 7
+  days.
 
 - **Exact lists:** a privilege you take off a list is revoked by the next run, and `[]` takes everything away. Groups
   that are not named are left alone.

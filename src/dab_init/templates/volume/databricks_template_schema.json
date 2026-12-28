@@ -32,6 +32,17 @@
       "description": "Include the volume",
       "order": 4,
       "skip_prompt_if": {}
+    },
+    "setup_catalog": {
+      "type": "string",
+      "default": "no",
+      "enum": [
+        "yes",
+        "no"
+      ],
+      "description": "Whether the setup job creates the volumes instead",
+      "order": 5,
+      "skip_prompt_if": {}
     }
   }
 }

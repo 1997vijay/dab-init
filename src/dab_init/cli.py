@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import json
 import keyword
@@ -551,28 +552,80 @@ def cmd_add_catalog(project: Path, force: bool) -> int:
         return 2
     bundle = _read_bundle(project)
     targets = (bundle or {}).get("targets") or {}
-    schemas = ask_valid("Schemas to create (comma-separated)", "raw,silver,gold", check_schemas)
-    schemas = ",".join(name.strip() for name in schemas.split(","))
-    developers = ask_valid("Your team's group: full use of dev, read-only in prod", "data-engineers", check_principal)
-    readers = ask_valid("Read-only group for the last schema in prod (none: no such group)", "none", check_principal)
-    answers = {"schemas": schemas, "developers_group": developers, "readers_group": readers,
-               "include_staging": "yes" if "staging" in targets else "no", "setup_catalog": "yes"}
+    script = project / "src" / f"{SETUP_JOB}.py"
+    lists = _own_lists(script) if force else None      # --force renews the class and keeps the lists at the top
+    schemas, developers, readers, shown = "raw,silver,gold", "data-engineers", "none", []
+    if lists is None:
+        schemas = ask_valid("Schemas to create (comma-separated)", schemas, check_schemas)
+        schemas = ",".join(name.strip() for name in schemas.split(","))
+        developers = ask_valid("Your team's group: full use of dev, read-only in prod", developers, check_principal)
+        readers = ask_valid("Read-only group for the last schema in prod (none: no such group)", readers, check_principal)
+        shown = [("schemas", schemas), ("team's group", developers), ("read-only group", readers)]
+    else:
+        schemas = ",".join(_script_value(lists, "SCHEMAS") or ["raw"])
+        shown = [("lists", f"kept from your src/{SETUP_JOB}.py")]
     volume = "none"
-    if ask("Add a volume for files too, in the first schema?", "no", ["yes", "no"]) == "yes":
+    if (lists is None or _script_value(lists, "VOLUMES") is None) and ask(
+            "Add a volume for files too, in the first schema?", "no", ["yes", "no"]) == "yes":
         volume = ask_valid("Volume name", "landing", check_volume)
-    with contextlib.ExitStack() as stack:
-        pairs = [(stack.enter_context(_Rendered("catalog", answers)), project)]
-        if volume != "none":
-            pairs.append((stack.enter_context(_Rendered("volume", {
-                "volume_name": volume, "volume_schema": schemas.split(",")[0], "dev_target": _dev_target(bundle)})), project))
-        if not confirm_write(_planned(pairs, force), [("schemas", schemas), ("team's group", developers),
-                                                      ("read-only group", readers), ("volume", volume)]):
+        shown.append(("volume", volume))
+    answers = {"schemas": schemas, "developers_group": developers, "readers_group": readers,
+               "include_staging": "yes" if "staging" in targets else "no", "setup_catalog": "yes",
+               "include_volume": "no" if volume == "none" else "yes", "volume_name": "landing" if volume == "none" else volume}
+    with _Rendered("catalog", answers) as out:
+        if lists is not None:
+            made = out / "src" / f"{SETUP_JOB}.py"
+            made.write_text(_with_lists(made.read_text(encoding="utf-8"), lists), encoding="utf-8", newline="\n")
+        pairs = [(out, project)]
+        if not confirm_write(_planned(pairs, force), shown):
             return 0
         report = _place(pairs, force)
     _print_report(report)
     _print_missing_variables(bundle, ["catalog"], _bundle_name(bundle, project))
+    if lists is not None:
+        print(f"\nKept your lists (SCHEMAS, VOLUMES, grants) in src/{SETUP_JOB}.py and renewed the class below them.")
     _catalog_notes(project, bundle, schemas.split(","), targets)
     return 0
+
+
+# The two headings in setup_catalog.py: the lists to edit are between them, the class comes after.
+_LISTS_START, _LISTS_END = "# What to create, in every environment's catalog", "# The setup\n"
+
+
+def _own_lists(script: Path) -> str | None:
+    """The part of an existing setup_catalog.py that holds SCHEMAS, VOLUMES and the grants; None when it has no such part."""
+    if not script.is_file():
+        return None
+    text = script.read_text(encoding="utf-8")
+    start, end = text.find(_LISTS_START), text.find(_LISTS_END)
+    return text[start:end] if 0 <= start < end and _script_value(text[start:end], "SCHEMAS") else None
+
+
+def _with_lists(new: str, lists: str) -> str:
+    """The new script with the lists of the old one, plus VOLUMES when the old one had none."""
+    start, end = new.index(_LISTS_START), new.index(_LISTS_END)
+    if _script_value(lists, "VOLUMES") is None:
+        fresh, rule = new[start:end], "# " + "-" * 75 + "\n# Who can do what"
+        block = fresh[fresh.index("# Volumes for files"):fresh.index(rule)]
+        at = lists.find(rule)
+        lists = lists[:at] + block + lists[at:] if at >= 0 else lists.rstrip("\n") + "\n\n" + block
+    return new[:start] + lists + new[end:]
+
+
+def _script_value(text: str, name: str):
+    """The value a script gives to a name at its top level (SCHEMAS, VOLUMES), or None."""
+    try:
+        body = ast.parse(text).body
+    except SyntaxError:
+        return None
+    for node in body:
+        target = node.target if isinstance(node, ast.AnnAssign) else node.targets[0] if isinstance(node, ast.Assign) else None
+        if isinstance(target, ast.Name) and target.id == name:
+            try:
+                return ast.literal_eval(node.value)
+            except (ValueError, TypeError):
+                return None
+    return None
 
 
 def _catalog_notes(project: Path, bundle: dict | None, schemas: list[str], targets: dict) -> None:
@@ -584,6 +637,14 @@ def _catalog_notes(project: Path, bundle: dict | None, schemas: list[str], targe
     if clashes:
         print(f"\nThe bundle also creates {', '.join(clashes)}. Remove it from resources/ (or from SCHEMAS): a deploy "
               "fails on a catalog or schema that already exists.")
+    script = (project / "src" / f"{SETUP_JOB}.py").read_text(encoding="utf-8")
+    volumes = {v for names in (_script_value(script, "VOLUMES") or {}).values() for v in names}
+    twice = [key for key, v in (resources.get("volumes") or {}).items() if key in volumes or (v or {}).get("name") in volumes]
+    for key in twice:
+        print(f"\nThe bundle declares volumes.{key} as well. Keep it in one place. To move it to VOLUMES, do not just delete "
+              "its YAML: the next deploy then deletes the volume and its files. While the YAML is still there, run this as "
+                  "whoever deploys each target, and delete the YAML after it:")
+        print("\n".join(f"  databricks bundle deployment unbind {key} -t {name}" for name in targets))
     others = [name for name in targets if name not in ("dev", "staging", "prod")]
     if others:
         print(f"\nGRANTS in src/setup_catalog.py has no entry for the target {', '.join(others)}: add one, or the job "
@@ -626,6 +687,13 @@ def cmd_add_volume(name: str, project: Path, force: bool) -> int:
     if (project / "resources" / f"{name}.volume.yml").exists() or name in volumes:
         print(f"A volume named {name} already exists in this bundle (resources/). Pick another name.", file=sys.stderr)
         return 1
+    if (project / "src" / f"{SETUP_JOB}.py").is_file():
+        schema = _first_schema(project, bundle)
+        print(f"This project creates its volumes with the {SETUP_JOB} job, which skips one that exists; a deploy would fail on "
+              f"it. Nothing was written. Add it to VOLUMES in src/{SETUP_JOB}.py:\n\nVOLUMES: Dict[str, List[str]] = {{\n"
+              f'    "{schema}": ["{name}"],\n}}\n\nNo VOLUMES in that file? It is older: dab-init add catalog --force adds it and '
+              "keeps your lists.")
+        return 0
     default = _first_schema(project, bundle)
     schema = ask_valid("Schema of the volume (it must exist before the deploy)", default,
                        lambda value: None if value == default else check_name(value))
